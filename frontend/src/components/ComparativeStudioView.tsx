@@ -1,0 +1,864 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { ProcessInfo, TelemetrySample, BenchmarkSession, ComparisonResult } from '../types';
+import { fetchSessions, compareSessions, setMonitoredTargets } from '../api';
+import { MetricCard } from './MetricCard';
+import { AppIcon } from './AppIcon';
+import {
+  GitCompare,
+  Plus,
+  X,
+  Search,
+  Activity,
+  Cpu,
+  Database,
+  HardDrive,
+  Award,
+  Layers,
+  Clock,
+  RotateCcw,
+  Sliders,
+  ChevronRight,
+  TrendingDown,
+  TrendingUp,
+  LayoutGrid,
+  Maximize2,
+} from 'lucide-react';
+
+interface ComparedApp {
+  pid: number;
+  name: string;
+  color: string;
+  fillColor: string;
+}
+
+const PALETTE = [
+  { color: '#0ea5e9', fill: 'rgba(14, 165, 233, 0.08)' }, // Sky 500
+  { color: '#10b981', fill: 'rgba(16, 185, 129, 0.08)' }, // Emerald 500
+  { color: '#f59e0b', fill: 'rgba(245, 158, 11, 0.08)' }, // Amber 500
+  { color: '#a855f7', fill: 'rgba(168, 85, 247, 0.08)' }, // Purple 500
+  { color: '#f43f5e', fill: 'rgba(244, 63, 94, 0.08)' },  // Rose 500
+  { color: '#06b6d4', fill: 'rgba(6, 182, 212, 0.08)' },  // Cyan 500
+  { color: '#8b5cf6', fill: 'rgba(139, 92, 246, 0.08)' }, // Violet 500
+];
+
+interface ComparativeStudioViewProps {
+  processes: ProcessInfo[];
+  samplesByPid: Record<number, TelemetrySample[]>;
+  isDarkTheme?: boolean;
+}
+
+export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
+  processes,
+  samplesByPid,
+  isDarkTheme = true,
+}) => {
+  // Mode toggle: Live Running Apps vs Saved Benchmark Traces
+  const [mode, setMode] = useState<'live' | 'historical'>('live');
+
+  // Presentation layout: Overlaid vs Individual Running Cards (persisted)
+  const [viewLayout, setViewLayout] = useState<'overlaid' | 'individual'>(() => {
+    return (localStorage.getItem('tb_comparative_layout') as any) || 'overlaid';
+  });
+
+  useEffect(() => {
+    localStorage.setItem('tb_comparative_layout', viewLayout);
+  }, [viewLayout]);
+
+  // Multi-App Comparison State (persisted in localStorage)
+  const [comparedApps, setComparedApps] = useState<ComparedApp[]>(() => {
+    try {
+      const saved = localStorage.getItem('tb_compared_apps');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [addSearchTerm, setAddSearchTerm] = useState('');
+  const [windowPoints, setWindowPoints] = useState<number>(40); // Smooth fixed rolling window of 40 samples
+
+  // Historical Comparison State
+  const [sessions, setSessions] = useState<BenchmarkSession[]>([]);
+  const [sessionAId, setSessionAId] = useState<string>('');
+  const [sessionBId, setSessionBId] = useState<string>('');
+  const [historicalComparison, setHistoricalComparison] = useState<ComparisonResult | null>(null);
+  const [historicalLoading, setHistoricalLoading] = useState(false);
+
+  // Initialize with top 2 running processes if none chosen & nothing saved
+  useEffect(() => {
+    if (comparedApps.length === 0 && processes.length >= 2) {
+      try {
+        const saved = localStorage.getItem('tb_compared_apps');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const valid = parsed.filter((p: any) => processes.some((pr) => pr.pid === p.pid));
+            if (valid.length > 0) {
+              setComparedApps(valid);
+              syncMonitoredTargets(valid);
+              return;
+            }
+          }
+        }
+      } catch {}
+
+      const topApps = processes
+        .filter((p) => p.pid > 0 && p.cpu_usage > 0.1)
+        .slice(0, 2);
+
+      const defaults = (topApps.length >= 2 ? topApps : processes.slice(0, 2)).map(
+        (p, idx) => ({
+          pid: p.pid,
+          name: p.name,
+          color: PALETTE[idx % PALETTE.length].color,
+          fillColor: PALETTE[idx % PALETTE.length].fill,
+        })
+      );
+      setComparedApps(defaults);
+      syncMonitoredTargets(defaults);
+      localStorage.setItem('tb_compared_apps', JSON.stringify(defaults));
+      localStorage.setItem('tb_compared_pids', JSON.stringify(defaults.map((d) => d.pid)));
+    }
+  }, [processes]);
+
+  // Synchronize backend monitoring when compared apps change
+  const syncMonitoredTargets = (apps: ComparedApp[]) => {
+    const pids = apps.map((a) => a.pid);
+    localStorage.setItem('tb_compared_apps', JSON.stringify(apps));
+    localStorage.setItem('tb_compared_pids', JSON.stringify(pids));
+    setMonitoredTargets(pids.length > 0 ? pids : [0]).catch((err) =>
+      console.error('Failed to update monitored targets:', err)
+    );
+  };
+
+  const handleAddApp = (proc: ProcessInfo) => {
+    if (comparedApps.some((a) => a.pid === proc.pid)) return;
+    const nextIdx = comparedApps.length;
+    const newApp: ComparedApp = {
+      pid: proc.pid,
+      name: proc.name,
+      color: PALETTE[nextIdx % PALETTE.length].color,
+      fillColor: PALETTE[nextIdx % PALETTE.length].fill,
+    };
+    const next = [...comparedApps, newApp];
+    setComparedApps(next);
+    syncMonitoredTargets(next);
+    setShowAddModal(false);
+    setAddSearchTerm('');
+  };
+
+  const handleRemoveApp = (pid: number) => {
+    const next = comparedApps.filter((a) => a.pid !== pid);
+    setComparedApps(next);
+    syncMonitoredTargets(next);
+  };
+
+  // Compute stats for each compared app (Maintains STABLE order of comparedApps)
+  const appStats = useMemo(() => {
+    return comparedApps.map((app) => {
+      const samples = samplesByPid[app.pid] || [];
+      if (samples.length === 0) {
+        return {
+          ...app,
+          currentCpu: 0,
+          peakCpu: 0,
+          avgCpu: 0,
+          currentRssMb: 0,
+          peakRssMb: 0,
+          diskRateMb: 0,
+          sampleCount: 0,
+        };
+      }
+      let totalCpu = 0;
+      let peakCpu = 0;
+      let peakRss = 0;
+      for (const s of samples) {
+        totalCpu += s.cpu_total_pct;
+        if (s.cpu_total_pct > peakCpu) peakCpu = s.cpu_total_pct;
+        if (s.memory_rss_bytes > peakRss) peakRss = s.memory_rss_bytes;
+      }
+      const latest = samples[samples.length - 1];
+      return {
+        ...app,
+        currentCpu: latest.cpu_total_pct,
+        peakCpu,
+        avgCpu: totalCpu / samples.length,
+        currentRssMb: latest.memory_rss_bytes / (1024 * 1024),
+        peakRssMb: peakRss / (1024 * 1024),
+        diskRateMb: (latest.disk_read_bytes_sec + latest.disk_write_bytes_sec) / (1024 * 1024),
+        sampleCount: samples.length,
+      };
+    });
+  }, [comparedApps, samplesByPid]);
+
+  // Smooth, non-jumping rolling time series alignment
+  const { labels, streamDataByPid } = useMemo(() => {
+    // Determine the reference sample stream (the one with the most samples)
+    let refSamples: TelemetrySample[] = [];
+    for (const app of comparedApps) {
+      const s = samplesByPid[app.pid] || [];
+      if (s.length > refSamples.length) {
+        refSamples = s;
+      }
+    }
+
+    // Take the last `windowPoints` samples smoothly
+    const visibleRef = refSamples.slice(-windowPoints);
+
+    // Format smooth wall-clock labels from the reference stream
+    const smoothLabels = visibleRef.map((s, idx) => {
+      const wallTime = s.wall_clock_ms || Date.now() - (visibleRef[visibleRef.length - 1].timestamp_ms - s.timestamp_ms);
+      const d = new Date(wallTime);
+      const h = d.getHours().toString().padStart(2, '0');
+      const m = d.getMinutes().toString().padStart(2, '0');
+      const sec = d.getSeconds().toString().padStart(2, '0');
+      return `${h}:${m}:${sec}`;
+    });
+
+    // Extract exact data arrays for each app aligned by length
+    const dataMap: Record<number, { cpu: number[]; memory: number[]; disk: number[]; threads: number[]; labels: string[] }> = {};
+
+    for (const app of comparedApps) {
+      const appSamples = (samplesByPid[app.pid] || []).slice(-windowPoints);
+      
+      const appLabels = appSamples.map((s) => {
+        const wallTime = s.wall_clock_ms || Date.now();
+        const d = new Date(wallTime);
+        const h = d.getHours().toString().padStart(2, '0');
+        const m = d.getMinutes().toString().padStart(2, '0');
+        const sec = d.getSeconds().toString().padStart(2, '0');
+        return `${h}:${m}:${sec}`;
+      });
+
+      const cpu = appSamples.map((s) => Number(s.cpu_total_pct.toFixed(1)));
+      const memory = appSamples.map((s) => Number((s.memory_rss_bytes / (1024 * 1024)).toFixed(1)));
+      const disk = appSamples.map((s) =>
+        Number(((s.disk_read_bytes_sec + s.disk_write_bytes_sec) / (1024 * 1024)).toFixed(2))
+      );
+      const threads = appSamples.map((s) => s.thread_count);
+
+      dataMap[app.pid] = { cpu, memory, disk, threads, labels: appLabels };
+    }
+
+    return { labels: smoothLabels, streamDataByPid: dataMap };
+  }, [comparedApps, samplesByPid, windowPoints]);
+
+  // Historical runs loader
+  useEffect(() => {
+    if (mode === 'historical') {
+      fetchSessions().then((data) => {
+        setSessions(data);
+        if (data.length >= 2 && !sessionAId) {
+          setSessionAId(data[1].session_id);
+          setSessionBId(data[0].session_id);
+        }
+      });
+    }
+  }, [mode]);
+
+  const handleRunHistoricalComparison = async () => {
+    if (!sessionAId || !sessionBId || sessionAId === sessionBId) return;
+    setHistoricalLoading(true);
+    try {
+      const res = await compareSessions(sessionAId, sessionBId);
+      setHistoricalComparison(res);
+    } catch (err) {
+      console.error('Historical compare failed:', err);
+    } finally {
+      setHistoricalLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 w-full">
+      {/* Top Header, Mode Switcher & View Layout Switcher */}
+      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
+              <GitCompare size={18} className="text-blue-500" />
+              Comparative Benchmark Studio
+            </h2>
+            <span className="text-[10px] bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-2 py-0.5 rounded-full font-semibold uppercase">
+              Live Multi-App (2+)
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Compare 2 or more running applications in real time, overlaid or running side-by-side individually
+          </p>
+        </div>
+
+        {/* View Switchers: Mode & Layout */}
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          {/* Overlaid vs Individual Running Toggle */}
+          {mode === 'live' && (
+            <div className="flex items-center bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-semibold">
+              <button
+                onClick={() => setViewLayout('overlaid')}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                  viewLayout === 'overlaid'
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+                title="Overlay all applications on single shared graphs"
+              >
+                <GitCompare size={13} />
+                <span>Overlaid Charts</span>
+              </button>
+              <button
+                onClick={() => setViewLayout('individual')}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                  viewLayout === 'individual'
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+                title="View each application running on its own dedicated individual card"
+              >
+                <LayoutGrid size={13} />
+                <span>Running Individual Cards</span>
+              </button>
+            </div>
+          )}
+
+          {/* Mode Pill Toggle: Live vs Historical */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-semibold">
+            <button
+              onClick={() => setMode('live')}
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                mode === 'live'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Live Running Apps ({comparedApps.length})
+            </button>
+            <button
+              onClick={() => setMode('historical')}
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                mode === 'historical'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Historical Traces
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {mode === 'live' ? (
+        <>
+          {/* Compared Apps Selection & Management Strip */}
+          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Active Comparative Candidates ({comparedApps.length})
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setShowAddModal(true)}
+                  className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl transition shadow-xs active:scale-95 cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Add App to Compare</span>
+                </button>
+                {comparedApps.length > 0 && (
+                  <button
+                    onClick={() => {
+                      setComparedApps([]);
+                      syncMonitoredTargets([]);
+                    }}
+                    className="text-xs text-slate-500 hover:text-rose-500 font-semibold px-2 py-1 transition cursor-pointer"
+                  >
+                    Clear All
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* App Chips Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+              {appStats.map((app) => (
+                <div
+                  key={app.pid}
+                  className="bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800/80 rounded-xl p-3 flex items-center justify-between gap-2 shadow-2xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                      <AppIcon name={app.name} size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1.5">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: app.color }}
+                        />
+                        <span className="truncate">{app.name}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2 mt-0.5">
+                        <span>PID {app.pid}</span>
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          {app.currentCpu.toFixed(1)}% CPU
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => handleRemoveApp(app.pid)}
+                    title="Remove from comparison"
+                    className="p-1 text-slate-400 hover:text-rose-500 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg transition shrink-0 cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+
+              {comparedApps.length === 0 && (
+                <div className="col-span-full py-6 text-center text-slate-400 text-xs">
+                  No applications selected. Click{' '}
+                  <span className="font-bold text-blue-500">"Add App to Compare"</span> to add 2 or
+                  more running applications.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Time Window Presets Bar */}
+          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                Rolling Buffer:
+              </span>
+              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl text-xs font-semibold">
+                {[
+                  { label: '20 pts (~10s)', pts: 20 },
+                  { label: '40 pts (~30s)', pts: 40 },
+                  { label: '80 pts (~1m)', pts: 80 },
+                  { label: '150 pts (~3m)', pts: 150 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    onClick={() => setWindowPoints(preset.pts)}
+                    className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                      windowPoints === preset.pts
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 text-xs font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 px-3 py-1 rounded-xl">
+              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span>SMOOTH OSCILLOSCOPE STREAMING</span>
+            </div>
+          </div>
+
+          {/* VIEW MODE 1: OVERLAID VIEW */}
+          {viewLayout === 'overlaid' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* 1. CPU Utilization Overlay */}
+              <MetricCard
+                title="Live Comparative CPU Utilization %"
+                labels={labels}
+                currentValue={`${comparedApps.length} Apps Overlaid`}
+                datasets={comparedApps.map((app) => ({
+                  label: `${app.name} (#${app.pid})`,
+                  data: streamDataByPid[app.pid]?.cpu || [],
+                  borderColor: app.color,
+                  backgroundColor: app.fillColor,
+                  fill: false,
+                  borderWidth: 2,
+                }))}
+                isDarkTheme={isDarkTheme}
+              />
+
+              {/* 2. Memory Footprint Overlay */}
+              <MetricCard
+                title="Live Comparative Memory Footprint (MB)"
+                labels={labels}
+                currentValue={`${comparedApps.length} Apps Overlaid`}
+                datasets={comparedApps.map((app) => ({
+                  label: `${app.name} (#${app.pid})`,
+                  data: streamDataByPid[app.pid]?.memory || [],
+                  borderColor: app.color,
+                  backgroundColor: app.fillColor,
+                  fill: false,
+                  borderWidth: 2,
+                }))}
+                isDarkTheme={isDarkTheme}
+              />
+
+              {/* 3. Disk I/O Rate Overlay */}
+              <MetricCard
+                title="Live Comparative Disk Throughput (MB/s)"
+                labels={labels}
+                currentValue={`${comparedApps.length} Apps Overlaid`}
+                datasets={comparedApps.map((app) => ({
+                  label: `${app.name} (#${app.pid})`,
+                  data: streamDataByPid[app.pid]?.disk || [],
+                  borderColor: app.color,
+                  backgroundColor: app.fillColor,
+                  fill: false,
+                  borderWidth: 2,
+                }))}
+                isDarkTheme={isDarkTheme}
+              />
+
+              {/* 4. Concurrency & Thread Density Overlay */}
+              <MetricCard
+                title="Live Comparative Thread & Concurrency Count"
+                labels={labels}
+                currentValue={`${comparedApps.length} Apps Overlaid`}
+                datasets={comparedApps.map((app) => ({
+                  label: `${app.name} (#${app.pid})`,
+                  data: streamDataByPid[app.pid]?.threads || [],
+                  borderColor: app.color,
+                  backgroundColor: app.fillColor,
+                  fill: false,
+                  borderWidth: 2,
+                }))}
+                isDarkTheme={isDarkTheme}
+              />
+            </div>
+          )}
+
+          {/* VIEW MODE 2: INDIVIDUAL RUNNING CARDS (Side-by-Side per Application) */}
+          {viewLayout === 'individual' && (
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              {comparedApps.map((app, idx) => {
+                const appData = streamDataByPid[app.pid] || { cpu: [], memory: [], disk: [], threads: [], labels: [] };
+                const stat = appStats.find((s) => s.pid === app.pid);
+                return (
+                  <div
+                    key={app.pid}
+                    className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4"
+                  >
+                    {/* App Card Header */}
+                    <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800/80">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center shrink-0">
+                          <AppIcon name={app.name} size={22} />
+                        </div>
+                        <div>
+                          <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                            <span>{app.name}</span>
+                            <span className="text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded font-mono">
+                              PID {app.pid}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                            Candidate Workload #{idx + 1}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Mini Live Stat Badges */}
+                      <div className="flex items-center gap-2 font-mono text-xs">
+                        <div className="bg-slate-50 dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 text-right">
+                          <span className="text-[9px] text-slate-400 uppercase block">CPU</span>
+                          <span className="font-bold text-cyan-600 dark:text-cyan-400">
+                            {stat ? `${stat.currentCpu.toFixed(1)}%` : '0%'}
+                          </span>
+                        </div>
+                        <div className="bg-slate-50 dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 text-right">
+                          <span className="text-[9px] text-slate-400 uppercase block">RAM</span>
+                          <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                            {stat ? `${stat.currentRssMb.toFixed(0)} MB` : '0 MB'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* App Individual CPU & Memory Chart */}
+                    <div className="space-y-3">
+                      <MetricCard
+                        title={`${app.name} — Individual CPU Utilization`}
+                        labels={appData.labels.length > 0 ? appData.labels : labels}
+                        currentValue={stat ? `${stat.currentCpu.toFixed(1)}%` : '0.0%'}
+                        peakValue={stat ? `${stat.peakCpu.toFixed(1)}%` : '0.0%'}
+                        avgValue={stat ? `${stat.avgCpu.toFixed(1)}%` : '0.0%'}
+                        datasets={[
+                          {
+                            label: `${app.name} CPU %`,
+                            data: appData.cpu,
+                            borderColor: app.color,
+                            backgroundColor: app.fillColor,
+                            fill: true,
+                            borderWidth: 2,
+                          },
+                        ]}
+                        heightClass="h-[220px]"
+                        isDarkTheme={isDarkTheme}
+                      />
+
+                      <MetricCard
+                        title={`${app.name} — Individual Working Set Memory`}
+                        labels={appData.labels.length > 0 ? appData.labels : labels}
+                        currentValue={stat ? `${stat.currentRssMb.toFixed(1)} MB` : '0.0 MB'}
+                        peakValue={stat ? `${stat.peakRssMb.toFixed(1)} MB` : '0.0 MB'}
+                        datasets={[
+                          {
+                            label: `${app.name} RAM (MB)`,
+                            data: appData.memory,
+                            borderColor: '#818cf8',
+                            backgroundColor: 'rgba(129, 140, 248, 0.08)',
+                            fill: true,
+                            borderWidth: 2,
+                          },
+                        ]}
+                        heightClass="h-[200px]"
+                        isDarkTheme={isDarkTheme}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* STABLE, NON-FLICKERING Performance Comparison Table */}
+          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider mb-4 flex items-center gap-2">
+              <Award size={16} className="text-amber-500" />
+              Live Comparative Resource Footprint & Telemetry Matrix
+            </h3>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 text-slate-400 font-mono text-[10px] uppercase">
+                    <th className="py-2.5 px-3">CANDIDATE APPLICATION</th>
+                    <th className="py-2.5 px-3">CURRENT CPU</th>
+                    <th className="py-2.5 px-3">PEAK CPU</th>
+                    <th className="py-2.5 px-3">AVERAGE CPU</th>
+                    <th className="py-2.5 px-3">CURRENT RAM</th>
+                    <th className="py-2.5 px-3">PEAK RAM</th>
+                    <th className="py-2.5 px-3">DISK I/O RATE</th>
+                    <th className="py-2.5 px-3">MONITOR ROLE</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-mono">
+                  {/* Stable order by comparedApps index without jitter */}
+                  {appStats.map((app, idx) => (
+                    <tr
+                      key={app.pid}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-900/40 transition-colors"
+                    >
+                      <td className="py-3 px-3 flex items-center gap-2.5 font-sans font-bold text-slate-900 dark:text-slate-100">
+                        <div className="w-6 h-6 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                          <AppIcon name={app.name} size={15} />
+                        </div>
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: app.color }}
+                        />
+                        <span className="truncate">{app.name}</span>
+                        <span className="text-[10px] text-slate-400 font-mono font-normal">
+                          #{app.pid}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 font-bold text-cyan-600 dark:text-cyan-400">
+                        {app.currentCpu.toFixed(1)}%
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                        {app.peakCpu.toFixed(1)}%
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                        {app.avgCpu.toFixed(1)}%
+                      </td>
+                      <td className="py-3 px-3 font-bold text-indigo-600 dark:text-indigo-400">
+                        {app.currentRssMb.toFixed(1)} MB
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                        {app.peakRssMb.toFixed(1)} MB
+                      </td>
+                      <td className="py-3 px-3 text-emerald-600 dark:text-emerald-400">
+                        {app.diskRateMb.toFixed(2)} MB/s
+                      </td>
+                      <td className="py-3 px-3">
+                        <span className="text-[10px] font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 px-2.5 py-0.5 rounded-full border border-slate-200 dark:border-slate-700">
+                          {idx === 0 ? 'Primary Benchmark Target' : `Candidate Run #${idx + 1}`}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : (
+        /* Historical SQLite Benchmark Traces Comparison */
+        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">
+                Baseline Run (Run A)
+              </label>
+              <select
+                value={sessionAId}
+                onChange={(e) => setSessionAId(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold"
+              >
+                {sessions.map((s) => (
+                  <option key={s.session_id} value={s.session_id}>
+                    {s.app_name} [{s.variant_tag}] — {s.session_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">
+                Candidate Run (Run B)
+              </label>
+              <select
+                value={sessionBId}
+                onChange={(e) => setSessionBId(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold"
+              >
+                {sessions.map((s) => (
+                  <option key={s.session_id} value={s.session_id}>
+                    {s.app_name} [{s.variant_tag}] — {s.session_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <button
+            onClick={handleRunHistoricalComparison}
+            disabled={historicalLoading || !sessionAId || !sessionBId}
+            className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs transition shadow-xs cursor-pointer"
+          >
+            {historicalLoading ? 'Computing Matrix...' : 'Compute Comparative Matrix & Speedup Delta'}
+          </button>
+
+          {historicalComparison && (
+            <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Speedup %</span>
+                  <span
+                    className={`text-xl font-bold font-mono ${
+                      historicalComparison.duration_speedup_pct >= 0 ? 'text-emerald-500' : 'text-rose-500'
+                    }`}
+                  >
+                    {historicalComparison.duration_speedup_pct > 0 ? '+' : ''}
+                    {historicalComparison.duration_speedup_pct.toFixed(2)}%
+                  </span>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                  <span className="text-[10px] text-slate-400 uppercase font-mono block">CPU Energy Delta</span>
+                  <span className="text-xl font-bold font-mono text-cyan-500">
+                    {(historicalComparison.cpu_core_seconds_b - historicalComparison.cpu_core_seconds_a).toFixed(2)}s
+                  </span>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Peak RAM Delta</span>
+                  <span className="text-xl font-bold font-mono text-indigo-500">
+                    {historicalComparison.peak_rss_delta_mb.toFixed(1)} MB
+                  </span>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Duration Delta</span>
+                  <span className="text-xl font-bold font-mono text-amber-500">
+                    {(historicalComparison.duration_delta_ms / 1000).toFixed(2)}s
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Add App to Compare Modal */}
+      {showAddModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col max-h-[80vh] animate-in fade-in zoom-in-95 duration-150">
+            {/* Modal Header */}
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Plus size={16} className="text-blue-500" />
+                Select Running App to Add to Comparison
+              </h3>
+              <button
+                onClick={() => setShowAddModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Search Input */}
+            <div className="p-3 border-b border-slate-100 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900/50">
+              <div className="relative">
+                <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search processes by Name or PID..."
+                  value={addSearchTerm}
+                  onChange={(e) => setAddSearchTerm(e.target.value)}
+                  autoFocus
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                />
+              </div>
+            </div>
+
+            {/* Processes List */}
+            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              {processes
+                .filter((p) => {
+                  const match =
+                    p.name.toLowerCase().includes(addSearchTerm.toLowerCase()) ||
+                    p.pid.toString().includes(addSearchTerm);
+                  const notAlreadyAdded = !comparedApps.some((a) => a.pid === p.pid);
+                  return match && notAlreadyAdded;
+                })
+                .slice(0, 50)
+                .map((proc) => (
+                  <div
+                    key={proc.pid}
+                    onClick={() => handleAddApp(proc)}
+                    className="p-2.5 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-950/40 border border-transparent hover:border-blue-200 dark:hover:border-blue-800/60 cursor-pointer transition flex items-center justify-between"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                        <AppIcon name={proc.name} size={18} />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                          <span>{proc.name}</span>
+                          {proc.is_foreground && (
+                            <span className="text-[9px] bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 px-1.5 py-0.2 rounded font-semibold">
+                              FG
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono truncate max-w-sm">
+                          PID {proc.pid} · {proc.executable_path}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right font-mono text-xs">
+                      <div className="font-bold text-cyan-600 dark:text-cyan-400">
+                        {proc.cpu_usage.toFixed(1)}% CPU
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {(proc.memory_rss / (1024 * 1024)).toFixed(0)} MB
+                      </div>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

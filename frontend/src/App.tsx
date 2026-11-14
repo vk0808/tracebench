@@ -1,0 +1,473 @@
+import React, { useState, useEffect } from 'react';
+import { BenchmarkSession, ProcessInfo, TelemetrySample } from './types';
+import {
+  fetchActiveSession,
+  fetchProcesses,
+  fetchSessions,
+  selectMonitoredProcess,
+  setMonitoredTargets,
+  startBenchmarkSession,
+  stopBenchmarkSession,
+  subscribeWebSocket,
+} from './api';
+import { LiveTelemetryView } from './components/LiveTelemetryView';
+import { ProcessExplorerView } from './components/ProcessExplorerView';
+import { ProcessDetailsView } from './components/ProcessDetailsView';
+import { ComparativeStudioView } from './components/ComparativeStudioView';
+import { SessionsHistoryView } from './components/SessionsHistoryView';
+import { RecordSetupModal } from './components/RecordSetupModal';
+import { BenchmarkPdfReportModal } from './components/BenchmarkPdfReportModal';
+import { AboutView } from './components/AboutView';
+import {
+  Activity,
+  Layers,
+  GitCompare,
+  History,
+  ShieldCheck,
+  Sun,
+  Moon,
+  Zap,
+} from 'lucide-react';
+
+export const App: React.FC = () => {
+  // Theme State
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    return (localStorage.getItem('tb_theme') as 'dark' | 'light') || 'dark';
+  });
+
+  useEffect(() => {
+    localStorage.setItem('tb_theme', theme);
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+      root.classList.remove('light');
+    } else {
+      root.classList.add('light');
+      root.classList.remove('dark');
+    }
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  // Navigation State
+  const [activeTab, setActiveTab] = useState<
+    'telemetry' | 'explorer' | 'process_details' | 'compare' | 'history' | 'about'
+  >(() => {
+    const saved = localStorage.getItem('tb_active_tab');
+    if (
+      saved &&
+      ['telemetry', 'explorer', 'process_details', 'compare', 'history', 'about'].includes(saved)
+    ) {
+      return saved as any;
+    }
+    return 'telemetry';
+  });
+
+  // Deep Process Inspector Page State
+  const [detailsPid, setDetailsPid] = useState<number | null>(() => {
+    const saved = localStorage.getItem('tb_details_pid');
+    return saved !== null && !isNaN(Number(saved)) ? Number(saved) : null;
+  });
+
+  // Core Data State
+  const [processes, setProcesses] = useState<ProcessInfo[]>([]);
+  const [activeSession, setActiveSession] = useState<BenchmarkSession | null>(null);
+  const [sessions, setSessions] = useState<BenchmarkSession[]>([]);
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
+
+  // Multi-PID Sample Cache (Stores last 3600 samples = 6 minutes of 100ms ticks per PID)
+  const [samplesByPid, setSamplesByPid] = useState<Record<number, TelemetrySample[]>>({});
+
+  // Target Selection State (Default PID 0 = Entire System, persisted in localStorage)
+  const [selectedPid, setSelectedPid] = useState<number>(() => {
+    const saved = localStorage.getItem('tb_selected_pid');
+    return saved !== null && !isNaN(Number(saved)) ? Number(saved) : 0;
+  });
+  const [selectedName, setSelectedName] = useState<string>(() => {
+    return localStorage.getItem('tb_selected_name') || 'Entire System (Operating System)';
+  });
+
+  // Persist Navigation and Target State
+  useEffect(() => {
+    localStorage.setItem('tb_active_tab', activeTab);
+  }, [activeTab]);
+
+  useEffect(() => {
+    localStorage.setItem('tb_selected_pid', selectedPid.toString());
+    localStorage.setItem('tb_selected_name', selectedName);
+  }, [selectedPid, selectedName]);
+
+  useEffect(() => {
+    if (detailsPid !== null) {
+      localStorage.setItem('tb_details_pid', detailsPid.toString());
+    } else {
+      localStorage.removeItem('tb_details_pid');
+    }
+  }, [detailsPid]);
+
+  // Synchronize backend monitoring target whenever active tab or target changes
+  useEffect(() => {
+    if (activeTab === 'telemetry') {
+      selectMonitoredProcess(selectedPid).catch(() => {});
+    } else if (activeTab === 'compare') {
+      const saved = localStorage.getItem('tb_compared_pids');
+      if (saved) {
+        try {
+          const pids = JSON.parse(saved);
+          if (Array.isArray(pids) && pids.length > 0) {
+            setMonitoredTargets(pids).catch(() => {});
+          }
+        } catch {}
+      }
+    } else if (activeTab === 'process_details' && detailsPid !== null) {
+      selectMonitoredProcess(detailsPid).catch(() => {});
+    }
+  }, [activeTab, selectedPid, detailsPid]);
+
+  // Modal States
+  const [showRecordSetup, setShowRecordSetup] = useState<boolean>(false);
+  const [recordTarget, setRecordTarget] = useState<{ pid: number; name: string } | null>(null);
+  const [completedSession, setCompletedSession] = useState<BenchmarkSession | null>(null);
+  const [completedSamples, setCompletedSamples] = useState<TelemetrySample[]>([]);
+  const [showReportModal, setShowReportModal] = useState<boolean>(false);
+
+  // Initial Load & Subscriptions
+  useEffect(() => {
+    // 1. Fetch processes
+    fetchProcesses()
+      .then((procs) => {
+        setProcesses(procs);
+      })
+      .catch((err) => console.error('Failed to load processes:', err));
+
+    // 3. Fetch active recording session if any
+    fetchActiveSession()
+      .then((res) => {
+        if (res.is_active && res.session) {
+          setActiveSession(res.session);
+          setSelectedPid(res.target_pid ?? 0);
+          setSelectedName(res.session.app_name);
+        }
+      })
+      .catch((err) => console.error('Failed to load active session:', err));
+
+    // 4. Load past benchmark sessions
+    refreshSessions();
+
+    // 5. Connect 100ms WebSocket stream & attach exact wall_clock_ms
+    const unsubscribe = subscribeWebSocket(
+      (sample) => {
+        const enrichedSample: TelemetrySample = {
+          ...sample,
+          wall_clock_ms: Date.now(),
+        };
+        setSamplesByPid((prev) => {
+          const pid = enrichedSample.pid;
+          const currentList = prev[pid] || [];
+          const nextList = [...currentList, enrichedSample];
+          const trimmed = nextList.length > 3600 ? nextList.slice(nextList.length - 3600) : nextList;
+          return { ...prev, [pid]: trimmed };
+        });
+      },
+      (updatedProcesses) => {
+        setProcesses(updatedProcesses);
+      },
+      (connected) => {
+        setWsConnected(connected);
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, []);
+
+  const refreshSessions = () => {
+    fetchSessions()
+      .then(setSessions)
+      .catch((err) => console.error('Failed to refresh sessions:', err));
+  };
+
+  const handleSelectTargetPid = async (pid: number) => {
+    setSelectedPid(pid);
+    if (pid === 0) {
+      setSelectedName('Entire System (Operating System)');
+    } else {
+      const p = processes.find((proc) => proc.pid === pid);
+      setSelectedName(p ? p.name : `Process #${pid}`);
+    }
+    await selectMonitoredProcess(pid);
+  };
+
+  const handleOpenProcessDetails = (pid: number) => {
+    setDetailsPid(pid);
+    setActiveTab('process_details');
+  };
+
+  const handleRequestStartRecord = (pid?: number, name?: string) => {
+    const targetP = pid !== undefined ? pid : selectedPid;
+    let targetN = name;
+    if (!targetN) {
+      if (targetP === 0) {
+        targetN = 'Entire System';
+      } else {
+        const p = processes.find((proc) => proc.pid === targetP);
+        targetN = p ? p.name : `PID_${targetP}`;
+      }
+    }
+    setRecordTarget({ pid: targetP, name: targetN });
+    setShowRecordSetup(true);
+  };
+
+  const handleConfirmStartRecord = async (config: {
+    pid: number;
+    session_name: string;
+    variant_tag: string;
+    version_string: string;
+    description: string;
+    test_purpose: string;
+    test_conditions: string;
+    user_metadata: Record<string, string>;
+  }) => {
+    setShowRecordSetup(false);
+    try {
+      setSamplesByPid((prev) => ({ ...prev, [config.pid]: [] }));
+      const session = await startBenchmarkSession(config);
+      setActiveSession(session);
+      setSelectedPid(config.pid);
+      setSelectedName(session.app_name);
+      setActiveTab('telemetry');
+    } catch (err: any) {
+      alert(`Failed to start benchmark session: ${err.message}`);
+    }
+  };
+
+  const handleStopRecord = async () => {
+    try {
+      const finished = await stopBenchmarkSession();
+      setActiveSession(null);
+      refreshSessions();
+      setCompletedSession(finished);
+      setCompletedSamples(samplesByPid[selectedPid] || []);
+      setShowReportModal(true);
+    } catch (err: any) {
+      alert(`Failed to stop session: ${err.message}`);
+    }
+  };
+
+  const handleLoadSessionToViewer = (
+    session: BenchmarkSession,
+    samples: TelemetrySample[]
+  ) => {
+    setActiveSession(session);
+    const pid = samples.length > 0 ? samples[0].pid : 0;
+    setSamplesByPid((prev) => ({ ...prev, [pid]: samples }));
+    setSelectedName(session.app_name);
+    setSelectedPid(pid);
+    setActiveTab('telemetry');
+  };
+
+  const isDark = theme === 'dark';
+  const liveTargetSamples = samplesByPid[selectedPid] || [];
+
+  return (
+    <div className="min-h-screen flex flex-col font-sans bg-slate-50 dark:bg-[#060911] text-slate-900 dark:text-slate-100 transition-colors duration-150">
+      {/* Clean Header Bar: Removed 100ms pill and Rust core pill from dashboard as requested */}
+      <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#090d16]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+        {/* Brand */}
+        <div className="flex items-center gap-3">
+          <div className="h-8 w-8 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-xs">
+            <Zap size={18} fill="currentColor" />
+          </div>
+          <div>
+            <h1 className="font-bold text-base tracking-tight text-slate-900 dark:text-white font-mono leading-none">
+              TraceBench
+            </h1>
+          </div>
+        </div>
+
+        {/* Cohesive Segmented Tabs Navigation */}
+        <nav className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900/90 p-1 rounded-xl border border-slate-200 dark:border-slate-800/80 text-xs font-semibold">
+          <button
+            onClick={() => setActiveTab('telemetry')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              activeTab === 'telemetry'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Activity size={14} />
+            Live Telemetry
+          </button>
+
+          <button
+            onClick={() => setActiveTab('explorer')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              activeTab === 'explorer' || activeTab === 'process_details'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Layers size={14} />
+            Process Explorer
+            <span className="text-[10px] bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-1.5 py-0.2 rounded font-mono">
+              {processes.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('compare')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              activeTab === 'compare'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <GitCompare size={14} />
+            Comparative Studio
+          </button>
+
+          <button
+            onClick={() => setActiveTab('history')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              activeTab === 'history'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <History size={14} />
+            Benchmark Traces
+            <span className="text-[10px] bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-1.5 py-0.2 rounded font-mono">
+              {sessions.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('about')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              activeTab === 'about'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <ShieldCheck size={14} />
+            About
+          </button>
+        </nav>
+
+        {/* Right Status & Utility Bar */}
+        <div className="flex items-center gap-2.5">
+          {/* Active Recording Pill */}
+          {activeSession && (
+            <div className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 px-2.5 py-1 rounded-lg text-xs text-rose-700 dark:text-rose-300 font-mono font-bold animate-pulse">
+              <span className="h-2 w-2 rounded-full bg-rose-500" />
+              <span>RECORDING (WAL)</span>
+            </div>
+          )}
+
+          {/* Theme Toggle Button */}
+          <button
+            onClick={toggleTheme}
+            title={isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+          >
+            {isDark ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Fluid Widescreen Content Area - Preserved views ensure zero chart freezing when switching tabs */}
+      <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-5">
+        <div style={{ display: activeTab === 'telemetry' ? 'block' : 'none' }}>
+          <LiveTelemetryView
+            activeSession={activeSession}
+            samples={liveTargetSamples}
+            processes={processes}
+            selectedPid={selectedPid}
+            onSelectTargetPid={handleSelectTargetPid}
+            onRequestStartRecord={() => handleRequestStartRecord(selectedPid, selectedName)}
+            onStopRecording={handleStopRecord}
+            onInspectProcess={handleOpenProcessDetails}
+            isDarkTheme={isDark}
+          />
+        </div>
+
+        <div style={{ display: activeTab === 'explorer' ? 'block' : 'none' }}>
+          <ProcessExplorerView
+            processes={processes}
+            onSelectProcessForInspect={handleOpenProcessDetails}
+            onRequestRecordProcess={(proc) => handleRequestStartRecord(proc.pid, proc.name)}
+            onLiveStreamProcess={(pid) => {
+              handleSelectTargetPid(pid);
+              setActiveTab('telemetry');
+            }}
+            onRefresh={() => fetchProcesses().then(setProcesses)}
+          />
+        </div>
+
+        <div style={{ display: activeTab === 'process_details' ? 'block' : 'none' }}>
+          {detailsPid !== null && (
+            <ProcessDetailsView
+              pid={detailsPid}
+              onBack={() => setActiveTab('explorer')}
+              onStreamLive={(pid) => {
+                handleSelectTargetPid(pid);
+                setActiveTab('telemetry');
+              }}
+              onRequestRecord={(pid, name) => handleRequestStartRecord(pid, name)}
+              isDarkTheme={isDark}
+            />
+          )}
+        </div>
+
+        <div style={{ display: activeTab === 'compare' ? 'block' : 'none' }}>
+          <ComparativeStudioView
+            processes={processes}
+            samplesByPid={samplesByPid}
+            isDarkTheme={isDark}
+          />
+        </div>
+
+        <div style={{ display: activeTab === 'history' ? 'block' : 'none' }}>
+          <SessionsHistoryView
+            sessions={sessions}
+            onLoadSessionToViewer={handleLoadSessionToViewer}
+            onRefreshSessions={refreshSessions}
+            onOpenPdfReport={(s, sSamples) => {
+              setCompletedSession(s);
+              setCompletedSamples(sSamples);
+              setShowReportModal(true);
+            }}
+          />
+        </div>
+
+        <div style={{ display: activeTab === 'about' ? 'block' : 'none' }}>
+          <AboutView />
+        </div>
+      </main>
+
+      {/* Pre-Recording Session Setup Modal */}
+      {showRecordSetup && recordTarget && (
+        <RecordSetupModal
+          targetName={recordTarget.name}
+          targetPid={recordTarget.pid}
+          onClose={() => setShowRecordSetup(false)}
+          onConfirm={handleConfirmStartRecord}
+        />
+      )}
+
+      {/* Post-Benchmark PDF Certificate & Export Modal */}
+      {showReportModal && completedSession && (
+        <BenchmarkPdfReportModal
+          session={completedSession}
+          samples={completedSamples}
+          onClose={() => setShowReportModal(false)}
+        />
+      )}
+    </div>
+  );
+};
+
+export default App;

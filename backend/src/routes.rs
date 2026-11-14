@@ -1,0 +1,289 @@
+use crate::comparison::compare_sessions;
+use crate::models::{AddAnnotationRequest, StartSessionRequest, UpdateMetadataRequest};
+use crate::telemetry::TelemetryEngine;
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Path, Query, State,
+    },
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, post, put},
+    Json, Router,
+};
+use serde::Deserialize;
+use std::sync::Arc;
+use tower_http::services::{ServeDir, ServeFile};
+
+pub fn create_router(engine: TelemetryEngine) -> Router {
+    let api_router = Router::new()
+        .route("/api/health", get(health_check))
+        .route("/api/processes", get(get_processes))
+        .route("/api/process/:pid/stack", get(get_process_stack))
+        .route("/api/monitor/select", post(select_monitored_process))
+        .route("/api/monitor/targets", post(set_monitored_targets))
+        .route("/api/sessions/start", post(start_session))
+        .route("/api/sessions/stop", post(stop_session))
+        .route("/api/sessions/active", get(get_active_session))
+        .route("/api/sessions", get(list_sessions))
+        .route("/api/sessions/:id", get(get_session))
+        .route("/api/sessions/:id/samples", get(get_session_samples))
+        .route("/api/sessions/:id/metadata", put(update_session_metadata))
+        .route("/api/sessions/:id/annotations", post(add_annotation).get(get_annotations))
+        .route("/api/compare", get(compare_endpoint))
+        .route("/ws", get(websocket_handler))
+        .with_state(Arc::new(engine));
+
+    let dist_candidates = [
+        std::path::PathBuf::from("dist"),
+        std::path::PathBuf::from("../frontend/dist"),
+        std::path::PathBuf::from("frontend/dist"),
+    ];
+
+    for path in &dist_candidates {
+        let index_html = path.join("index.html");
+        if path.is_dir() && index_html.is_file() {
+            let serve_dir = ServeDir::new(path).fallback(ServeFile::new(index_html));
+            return api_router.fallback_service(serve_dir);
+        }
+    }
+
+    api_router
+}
+
+async fn health_check() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "status": "healthy",
+        "service": "tracebench_backend",
+        "sampling_resolution_ms": 100,
+        "version": "1.0.0"
+    }))
+}
+
+async fn get_processes(
+    State(engine): State<Arc<TelemetryEngine>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let procs = engine.list_processes();
+    Ok(Json(serde_json::json!({ "processes": procs })))
+}
+
+async fn get_process_stack(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(pid): Path<u32>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.get_detailed_process_stack(pid) {
+        Some(stack) => Ok(Json(serde_json::json!({ "stack": stack }))),
+        None => Err((
+            StatusCode::NOT_FOUND,
+            format!("Process with PID {} not found or inaccessible", pid),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+struct MonitorSelectRequest {
+    pid: Option<u32>,
+}
+
+async fn select_monitored_process(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Json(req): Json<MonitorSelectRequest>,
+) -> Json<serde_json::Value> {
+    engine.set_monitored_pid(req.pid);
+    Json(serde_json::json!({ "monitored_pid": req.pid }))
+}
+
+#[derive(Deserialize)]
+struct MonitorTargetsRequest {
+    pids: Vec<u32>,
+}
+
+async fn set_monitored_targets(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Json(req): Json<MonitorTargetsRequest>,
+) -> Json<serde_json::Value> {
+    engine.set_monitored_pids(req.pids.clone());
+    Json(serde_json::json!({ "monitored_pids": req.pids }))
+}
+
+async fn start_session(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Json(req): Json<StartSessionRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.start_session(
+        req.pid,
+        req.session_name,
+        req.variant_tag,
+        req.version_string,
+        req.description,
+        req.test_purpose,
+        req.test_conditions,
+        req.user_metadata,
+    ) {
+        Ok(session) => Ok(Json(serde_json::json!({ "session": session }))),
+        Err(e) => Err((StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+async fn stop_session(
+    State(engine): State<Arc<TelemetryEngine>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.stop_session() {
+        Ok(session) => Ok(Json(serde_json::json!({ "session": session }))),
+        Err(e) => Err((StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+async fn get_active_session(
+    State(engine): State<Arc<TelemetryEngine>>,
+) -> Json<serde_json::Value> {
+    let lock = engine.active_session.read();
+    match *lock {
+        Some(ref state) => Json(serde_json::json!({
+            "is_active": true,
+            "session": state.session,
+            "target_pid": state.target_pid,
+            "elapsed_ms": state.start_instant.elapsed().as_millis()
+        })),
+        None => Json(serde_json::json!({ "is_active": false })),
+    }
+}
+
+async fn list_sessions(
+    State(engine): State<Arc<TelemetryEngine>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.db.list_sessions() {
+        Ok(sessions) => Ok(Json(serde_json::json!({ "sessions": sessions }))),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", e))),
+    }
+}
+
+async fn get_session(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.db.get_session(&id) {
+        Ok(Some(session)) => Ok(Json(serde_json::json!({ "session": session }))),
+        Ok(None) => Err((StatusCode::NOT_FOUND, "Session not found".to_string())),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", e))),
+    }
+}
+
+#[derive(Deserialize)]
+struct SamplesQuery {
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    downsample: Option<usize>,
+}
+
+async fn get_session_samples(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(id): Path<String>,
+    Query(q): Query<SamplesQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine
+        .db
+        .get_samples(&id, q.start_ms, q.end_ms, q.downsample)
+    {
+        Ok(samples) => Ok(Json(serde_json::json!({ "samples": samples }))),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", e))),
+    }
+}
+
+async fn update_session_metadata(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateMetadataRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.db.update_session_metadata(&id, &req) {
+        Ok(_) => Ok(Json(serde_json::json!({ "status": "updated" }))),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", e))),
+    }
+}
+
+async fn add_annotation(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(id): Path<String>,
+    Json(req): Json<AddAnnotationRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let annotation_id = uuid::Uuid::new_v4().to_string();
+    match engine.db.add_annotation(
+        &annotation_id,
+        &id,
+        req.timestamp_ms,
+        &req.label,
+        req.details.as_deref(),
+    ) {
+        Ok(_) => Ok(Json(serde_json::json!({
+            "annotation_id": annotation_id,
+            "status": "created"
+        }))),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", e))),
+    }
+}
+
+async fn get_annotations(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.db.get_annotations(&id) {
+        Ok(annots) => Ok(Json(serde_json::json!({ "annotations": annots }))),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", e))),
+    }
+}
+
+#[derive(Deserialize)]
+struct CompareQuery {
+    session_a: String,
+    session_b: String,
+}
+
+async fn compare_endpoint(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Query(q): Query<CompareQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match compare_sessions(&engine.db, &q.session_a, &q.session_b) {
+        Ok(res) => Ok(Json(serde_json::json!({ "comparison": res }))),
+        Err(e) => Err((StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+async fn websocket_handler(
+    ws: WebSocketUpgrade,
+    State(engine): State<Arc<TelemetryEngine>>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, engine))
+}
+
+async fn handle_socket(mut socket: WebSocket, engine: Arc<TelemetryEngine>) {
+    let mut sample_rx = engine.sample_broadcaster.subscribe();
+    let mut proc_rx = engine.process_broadcaster.subscribe();
+
+    loop {
+        tokio::select! {
+            Ok(sample) = sample_rx.recv() => {
+                let payload = serde_json::json!({
+                    "type": "telemetry_sample",
+                    "data": sample
+                });
+                if socket.send(Message::Text(payload.to_string())).await.is_err() {
+                    break;
+                }
+            }
+            Ok(procs) = proc_rx.recv() => {
+                let payload = serde_json::json!({
+                    "type": "process_update",
+                    "data": procs
+                });
+                if socket.send(Message::Text(payload.to_string())).await.is_err() {
+                    break;
+                }
+            }
+            msg = socket.recv() => {
+                if let Some(Ok(Message::Close(_))) | None = msg {
+                    break;
+                }
+            }
+        }
+    }
+}

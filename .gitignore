@@ -1,0 +1,27 @@
+# Rust Build Artifacts
+/backend/target/
+**/Cargo.lock
+
+# Node / Vite Artifacts
+/frontend/node_modules/
+/frontend/dist/
+/.pnpm-store/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Installer Outputs
+/dist-installer/
+
+# SQLite database & temporary files
+*.db
+*.db-shm
+*.db-wal
+
+# OS / Editor Files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

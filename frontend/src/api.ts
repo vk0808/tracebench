@@ -1,0 +1,204 @@
+import { BenchmarkSession, ComparisonResult, DetailedProcessStack, ProcessInfo, TelemetrySample } from './types';
+
+const API_BASE = 'http://localhost:4820';
+const WS_BASE = 'ws://localhost:4820/ws';
+
+export async function fetchProcesses(): Promise<ProcessInfo[]> {
+  const res = await fetch(`${API_BASE}/api/processes`);
+  if (!res.ok) throw new Error(`Failed to fetch processes: ${res.statusText}`);
+  const data = await res.json();
+  return data.processes || [];
+}
+
+export async function fetchProcessStack(pid: number): Promise<DetailedProcessStack> {
+  const res = await fetch(`${API_BASE}/api/process/${pid}/stack`);
+  if (!res.ok) throw new Error(`Failed to fetch stack for PID ${pid}: ${res.statusText}`);
+  const data = await res.json();
+  return data.stack;
+}
+
+export async function selectMonitoredProcess(pid: number | null): Promise<void> {
+  await fetch(`${API_BASE}/api/monitor/select`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pid }),
+  });
+}
+
+export async function setMonitoredTargets(pids: number[]): Promise<void> {
+  await fetch(`${API_BASE}/api/monitor/targets`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pids }),
+  });
+}
+
+export async function startBenchmarkSession(params: {
+  pid: number;
+  session_name: string;
+  variant_tag?: string;
+  version_string?: string;
+  description?: string;
+  test_purpose?: string;
+  test_conditions?: string;
+  user_metadata?: Record<string, any>;
+}): Promise<BenchmarkSession> {
+  const res = await fetch(`${API_BASE}/api/sessions/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(err || 'Failed to start session');
+  }
+  const data = await res.json();
+  return data.session;
+}
+
+export async function stopBenchmarkSession(): Promise<BenchmarkSession> {
+  const res = await fetch(`${API_BASE}/api/sessions/stop`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(err || 'Failed to stop session');
+  }
+  const data = await res.json();
+  return data.session;
+}
+
+export async function fetchActiveSession(): Promise<{
+  is_active: boolean;
+  session?: BenchmarkSession;
+  target_pid?: number;
+  elapsed_ms?: number;
+}> {
+  const res = await fetch(`${API_BASE}/api/sessions/active`);
+  if (!res.ok) throw new Error('Failed to fetch active session');
+  return res.json();
+}
+
+export async function fetchSessions(): Promise<BenchmarkSession[]> {
+  const res = await fetch(`${API_BASE}/api/sessions`);
+  if (!res.ok) throw new Error('Failed to list sessions');
+  const data = await res.json();
+  return data.sessions || [];
+}
+
+export async function fetchSessionDetails(sessionId: string): Promise<BenchmarkSession> {
+  const res = await fetch(`${API_BASE}/api/sessions/${sessionId}`);
+  if (!res.ok) throw new Error('Failed to fetch session details');
+  const data = await res.json();
+  return data.session;
+}
+
+export async function fetchSessionSamples(
+  sessionId: string,
+  params?: { start_ms?: number; end_ms?: number; downsample?: number }
+): Promise<TelemetrySample[]> {
+  const url = new URL(`${API_BASE}/api/sessions/${sessionId}/samples`);
+  if (params?.start_ms !== undefined) url.searchParams.append('start_ms', params.start_ms.toString());
+  if (params?.end_ms !== undefined) url.searchParams.append('end_ms', params.end_ms.toString());
+  if (params?.downsample !== undefined) url.searchParams.append('downsample', params.downsample.toString());
+
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error('Failed to fetch session samples');
+  const data = await res.json();
+  return data.samples || [];
+}
+
+export async function updateSessionMetadata(
+  sessionId: string,
+  update: {
+    session_name?: string;
+    variant_tag?: string;
+    version_string?: string;
+    description?: string;
+    test_purpose?: string;
+    test_conditions?: string;
+    user_metadata?: Record<string, any>;
+  }
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/metadata`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+  });
+  if (!res.ok) throw new Error('Failed to update session metadata');
+}
+
+export async function addSessionAnnotation(
+  sessionId: string,
+  annotation: { timestamp_ms: number; label: string; details?: string }
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/annotations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(annotation),
+  });
+  if (!res.ok) throw new Error('Failed to add annotation');
+}
+
+export async function compareSessions(
+  sessionA: string,
+  sessionB: string
+): Promise<ComparisonResult> {
+  const res = await fetch(
+    `${API_BASE}/api/compare?session_a=${encodeURIComponent(sessionA)}&session_b=${encodeURIComponent(sessionB)}`
+  );
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(err || 'Failed to compare sessions');
+  }
+  const data = await res.json();
+  return data.comparison;
+}
+
+export function subscribeWebSocket(
+  onSample: (sample: TelemetrySample) => void,
+  onProcessUpdate: (procs: ProcessInfo[]) => void,
+  onStatusChange?: (connected: boolean) => void
+): () => void {
+  let ws: WebSocket | null = null;
+  let shouldReconnect = true;
+
+  function connect() {
+    ws = new WebSocket(WS_BASE);
+
+    ws.onopen = () => {
+      onStatusChange?.(true);
+    };
+
+    ws.onclose = () => {
+      onStatusChange?.(false);
+      if (shouldReconnect) {
+        setTimeout(connect, 1500);
+      }
+    };
+
+    ws.onerror = () => {
+      ws?.close();
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'telemetry_sample') {
+          onSample(msg.data);
+        } else if (msg.type === 'process_update') {
+          onProcessUpdate(msg.data);
+        }
+      } catch (err) {
+        console.error('Failed to parse WS message:', err);
+      }
+    };
+  }
+
+  connect();
+
+  return () => {
+    shouldReconnect = false;
+    ws?.close();
+  };
+}

@@ -1,0 +1,796 @@
+import React, { useState, useMemo } from 'react';
+import { BenchmarkSession, ProcessInfo, TelemetrySample } from '../types';
+import { MetricCard } from './MetricCard';
+import { AppIcon } from './AppIcon';
+import {
+  Square,
+  Bookmark,
+  Play,
+  Monitor,
+  Layers,
+  ChevronDown,
+  Search,
+  X,
+  Cpu,
+  Database,
+  HardDrive,
+  Activity,
+  Check,
+} from 'lucide-react';
+import { addSessionAnnotation } from '../api';
+
+interface LiveTelemetryViewProps {
+  activeSession: BenchmarkSession | null;
+  samples: TelemetrySample[];
+  processes: ProcessInfo[];
+  selectedPid: number;
+  onSelectTargetPid: (pid: number) => void;
+  onRequestStartRecord: () => void;
+  onStopRecording: () => void;
+  onInspectProcess?: (pid: number) => void;
+  isDarkTheme?: boolean;
+}
+
+export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
+  activeSession,
+  samples,
+  processes,
+  selectedPid,
+  onSelectTargetPid,
+  onRequestStartRecord,
+  onStopRecording,
+  onInspectProcess,
+  isDarkTheme = true,
+}) => {
+  // Persisted Window Preset State: '10s' | '30s' | '1m' | '5m' | 'all'
+  const [windowPreset, setWindowPreset] = useState<'10s' | '30s' | '1m' | '5m' | 'all'>(() => {
+    const saved = localStorage.getItem('tb_window_preset');
+    if (saved && ['10s', '30s', '1m', '5m', 'all'].includes(saved)) {
+      return saved as any;
+    }
+    return '30s';
+  });
+
+  React.useEffect(() => {
+    localStorage.setItem('tb_window_preset', windowPreset);
+  }, [windowPreset]);
+
+  const windowDurationMs = useMemo(() => {
+    switch (windowPreset) {
+      case '10s':
+        return 10 * 1000;
+      case '30s':
+        return 30 * 1000;
+      case '1m':
+        return 60 * 1000;
+      case '5m':
+        return 300 * 1000;
+      case 'all':
+        return Infinity;
+    }
+  }, [windowPreset]);
+
+  const [sliderOffsetSec, setSliderOffsetSec] = useState<number>(0);
+  const [isLiveTail, setIsLiveTail] = useState<boolean>(true);
+  const [hoveredTimeIndex, setHoveredTimeIndex] = useState<number | null>(null);
+  const [maximizedCard, setMaximizedCard] = useState<string | null>(null);
+  const [annotationText, setAnnotationText] = useState('');
+
+  // Target Selector Dropdown / Search Modal State
+  const [showPicker, setShowPicker] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState('');
+
+  // Always keep live tail active when switching selected targets
+  React.useEffect(() => {
+    setIsLiveTail(true);
+  }, [selectedPid]);
+
+  const currentTargetName = useMemo(() => {
+    if (activeSession) return activeSession.app_name;
+    if (selectedPid === 0) return 'Entire System (Operating System)';
+    const p = processes.find((proc) => proc.pid === selectedPid);
+    return p ? p.name : `Process #${selectedPid}`;
+  }, [activeSession, selectedPid, processes]);
+
+  const visibleSamples = useMemo(() => {
+    if (samples.length === 0) return [];
+    if (windowPreset === 'all') {
+      return samples;
+    }
+
+    const latestSample = samples[samples.length - 1];
+    const latestWallTime = latestSample.wall_clock_ms || Date.now();
+
+    if (isLiveTail) {
+      const startTime = latestWallTime - windowDurationMs;
+      return samples.filter((s) => {
+        const t = s.wall_clock_ms || (latestWallTime - (latestSample.timestamp_ms - s.timestamp_ms));
+        return t >= startTime;
+      });
+    } else {
+      const startMs = sliderOffsetSec * 1000;
+      const endMs = startMs + (windowDurationMs === Infinity ? 60000 : windowDurationMs);
+      return samples.filter((s) => s.timestamp_ms >= startMs && s.timestamp_ms <= endMs);
+    }
+  }, [samples, windowPreset, windowDurationMs, sliderOffsetSec, isLiveTail]);
+
+  // Exact Wall-Clock Time of Day formatting (e.g. 14:26:15)
+  const labels = useMemo(() => {
+    return visibleSamples.map((s) => {
+      const wallTime = s.wall_clock_ms || Date.now() - (visibleSamples[visibleSamples.length - 1].timestamp_ms - s.timestamp_ms);
+      const d = new Date(wallTime);
+      const h = d.getHours().toString().padStart(2, '0');
+      const m = d.getMinutes().toString().padStart(2, '0');
+      const sec = d.getSeconds().toString().padStart(2, '0');
+      return `${h}:${m}:${sec}`;
+    });
+  }, [visibleSamples]);
+
+  const activeSample = useMemo(() => {
+    if (hoveredTimeIndex !== null && hoveredTimeIndex < visibleSamples.length) {
+      return visibleSamples[hoveredTimeIndex];
+    }
+    return samples.length > 0 ? samples[samples.length - 1] : null;
+  }, [hoveredTimeIndex, visibleSamples, samples]);
+
+  const maxDurationSec = useMemo(() => {
+    if (samples.length === 0) return 60;
+    return Math.ceil(samples[samples.length - 1].timestamp_ms / 1000);
+  }, [samples]);
+
+  const stats = useMemo(() => {
+    if (samples.length === 0) {
+      return {
+        peakCpu: '0.0',
+        avgCpu: '0.0',
+        peakRssMb: '0.0',
+        currentCpu: '0.0',
+        currentRssMb: '0.0',
+        currentDiskMb: '0.00',
+      };
+    }
+    let totalCpu = 0;
+    let peakCpu = 0;
+    let peakRss = 0;
+    for (const s of samples) {
+      totalCpu += s.cpu_total_pct;
+      if (s.cpu_total_pct > peakCpu) peakCpu = s.cpu_total_pct;
+      if (s.memory_rss_bytes > peakRss) peakRss = s.memory_rss_bytes;
+    }
+    const latest = samples[samples.length - 1];
+    return {
+      peakCpu: peakCpu.toFixed(1),
+      avgCpu: (totalCpu / samples.length).toFixed(1),
+      peakRssMb: (peakRss / (1024 * 1024)).toFixed(1),
+      currentCpu: latest.cpu_total_pct.toFixed(1),
+      currentRssMb: (latest.memory_rss_bytes / (1024 * 1024)).toFixed(1),
+      currentDiskMb: ((latest.disk_read_bytes_sec + latest.disk_write_bytes_sec) / (1024 * 1024)).toFixed(2),
+    };
+  }, [samples]);
+
+  const handleAddAnnotation = async () => {
+    if (!activeSession || !annotationText.trim() || samples.length === 0) return;
+    const currentMs = samples[samples.length - 1].timestamp_ms;
+    try {
+      await addSessionAnnotation(activeSession.session_id, {
+        timestamp_ms: currentMs,
+        label: annotationText.trim(),
+      });
+      setAnnotationText('');
+    } catch (err) {
+      console.error('Failed to add annotation:', err);
+    }
+  };
+
+  const currentWindowSec = useMemo(() => {
+    if (windowPreset === 'all') return maxDurationSec;
+    return windowDurationMs / 1000;
+  }, [windowPreset, windowDurationMs, maxDurationSec]);
+
+  const handleSetPreset = (preset: '10s' | '30s' | '1m' | '5m' | 'all') => {
+    setWindowPreset(preset);
+    setIsLiveTail(true);
+  };
+
+  // Distinct High-Contrast Enterprise Palette
+  const colors = {
+    cpuTotal: '#06b6d4', // Cyan 500
+    cpuTotalFill: 'rgba(6, 182, 212, 0.08)',
+    cpuUser: '#10b981', // Emerald 500
+    cpuKernel: '#f43f5e', // Rose 500
+    memRss: '#818cf8', // Indigo 400
+    memRssFill: 'rgba(129, 140, 248, 0.08)',
+    memVsz: '#94a3b8', // Slate 400
+    diskRead: '#10b981', // Emerald 500
+    diskWrite: '#f59e0b', // Amber 500
+    threads: '#0ea5e9', // Sky 500
+    handles: '#a855f7', // Purple 500
+  };
+
+  // Top candidate processes for quick switcher
+  const quickCandidates = useMemo(() => {
+    const list: { pid: number; name: string }[] = [{ pid: 0, name: 'Entire System' }];
+    const fg = processes.find((p) => p.is_foreground && p.pid > 0);
+    if (fg && !list.some((i) => i.pid === fg.pid)) list.push({ pid: fg.pid, name: fg.name });
+
+    const topCpu = processes
+      .filter((p) => p.pid > 0 && p.cpu_usage > 0.5 && p.pid !== fg?.pid)
+      .slice(0, 3);
+    for (const t of topCpu) {
+      if (!list.some((i) => i.pid === t.pid)) list.push({ pid: t.pid, name: t.name });
+    }
+    return list;
+  }, [processes]);
+
+  return (
+    <div className="space-y-4 w-full">
+      {/* Target Selection & Quick Switcher Bar */}
+      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
+        {/* Left: Interactive Target Trigger & Quick Selector */}
+        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
+          {/* Main Target Selector Button */}
+          <button
+            onClick={() => setShowPicker(true)}
+            disabled={activeSession !== null}
+            className="flex items-center gap-3 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 rounded-xl px-3.5 py-2 transition text-left cursor-pointer disabled:opacity-60 shadow-2xs group"
+          >
+            <div className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+              <AppIcon name={currentTargetName} size={20} />
+            </div>
+            <div className="min-w-0 pr-2">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 group-hover:text-blue-500 transition">
+                Target Telemetry Source
+              </div>
+              <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate max-w-xs flex items-center gap-1.5">
+                <span>{currentTargetName}</span>
+                {selectedPid === 0 ? (
+                  <span className="text-[9px] bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 px-1.5 py-0.2 rounded font-mono">
+                    GLOBAL
+                  </span>
+                ) : (
+                  <span className="text-[9px] bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 px-1.5 py-0.2 rounded font-mono">
+                    #{selectedPid}
+                  </span>
+                )}
+              </div>
+            </div>
+            <ChevronDown size={14} className="text-slate-400 group-hover:text-slate-700 dark:group-hover:text-white transition shrink-0 ml-1" />
+          </button>
+
+          {/* Quick 1-Click Pinned Targets Switcher */}
+          <div className="hidden sm:flex items-center gap-1.5 overflow-x-auto py-1">
+            <span className="text-[10px] font-mono uppercase text-slate-400 mr-1">Quick:</span>
+            {quickCandidates.map((cand) => (
+              <button
+                key={cand.pid}
+                onClick={() => onSelectTargetPid(cand.pid)}
+                disabled={activeSession !== null}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 ${
+                  selectedPid === cand.pid
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-300 dark:border-blue-800 shadow-2xs'
+                    : 'bg-white dark:bg-slate-900/90 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <AppIcon name={cand.name} size={15} />
+                <span className="truncate max-w-[120px]">{cand.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Right: Actions (Direct Inspect Details CTA + Record CTA Button) */}
+        <div className="flex items-center gap-2.5 shrink-0 self-start lg:self-auto">
+          {selectedPid > 0 && onInspectProcess && (
+            <button
+              onClick={() => onInspectProcess(selectedPid)}
+              className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 px-3.5 py-2.5 rounded-xl font-bold text-xs border border-slate-200 dark:border-slate-700/80 transition cursor-pointer shadow-2xs hover:border-blue-400 dark:hover:border-blue-500"
+              title={`Inspect Deep Hierarchy, SHA-256 Checksum and Environment for PID ${selectedPid}`}
+            >
+              <Layers size={14} className="text-blue-500" />
+              <span>Inspect Details</span>
+            </button>
+          )}
+
+          {activeSession ? (
+            <button
+              onClick={onStopRecording}
+              className="flex items-center gap-2 bg-rose-600 hover:bg-rose-700 text-white px-5 py-2.5 rounded-xl font-bold text-xs shadow-md shadow-rose-600/25 transition active:scale-95 animate-pulse cursor-pointer"
+            >
+              <Square size={14} fill="currentColor" />
+              <span>Stop Benchmark Recording</span>
+            </button>
+          ) : (
+            <button
+              onClick={onRequestStartRecord}
+              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-xs shadow-md shadow-blue-600/25 transition active:scale-95 cursor-pointer"
+            >
+              <Play size={14} fill="currentColor" />
+              <span>Start Benchmark Recording</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Primary KPI Strip: 4 High-Precision Metrics Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        {/* CPU Card */}
+        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              CPU Utilization
+            </span>
+            <div className="p-1.5 rounded-lg bg-cyan-50 dark:bg-cyan-950/50 text-cyan-600 dark:text-cyan-400">
+              <Cpu size={14} />
+            </div>
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span className="text-2xl sm:text-3xl font-extrabold text-cyan-600 dark:text-cyan-400 font-mono tracking-tight">
+              {activeSample ? `${activeSample.cpu_total_pct.toFixed(1)}%` : `${stats.currentCpu}%`}
+            </span>
+            <span className="text-xs text-slate-400 font-mono">
+              Peak {stats.peakCpu}%
+            </span>
+          </div>
+          <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2">
+            <span className="inline-block w-2 h-2 rounded-full bg-emerald-500" />
+            <span>User {activeSample ? activeSample.cpu_user_pct.toFixed(1) : '0.0'}%</span>
+            <span className="inline-block w-2 h-2 rounded-full bg-rose-500 ml-1" />
+            <span>Kernel {activeSample ? activeSample.cpu_kernel_pct.toFixed(1) : '0.0'}%</span>
+          </div>
+        </div>
+
+        {/* Memory Card */}
+        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Memory Footprint (RSS)
+            </span>
+            <div className="p-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400">
+              <Database size={14} />
+            </div>
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span className="text-2xl sm:text-3xl font-extrabold text-indigo-600 dark:text-indigo-400 font-mono tracking-tight">
+              {activeSample
+                ? `${(activeSample.memory_rss_bytes / (1024 * 1024)).toFixed(0)} MB`
+                : `${stats.currentRssMb} MB`}
+            </span>
+            <span className="text-xs text-slate-400 font-mono">
+              Peak {stats.peakRssMb} MB
+            </span>
+          </div>
+          <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-1 truncate">
+            <span>Commit: </span>
+            <span className="font-semibold text-slate-700 dark:text-slate-300">
+              {activeSample ? `${(activeSample.memory_vsz_bytes / (1024 * 1024)).toFixed(0)} MB` : '—'}
+            </span>
+          </div>
+        </div>
+
+        {/* Disk I/O Card */}
+        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Storage Disk I/O
+            </span>
+            <div className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400">
+              <HardDrive size={14} />
+            </div>
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span className="text-2xl sm:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 font-mono tracking-tight">
+              {activeSample
+                ? `${((activeSample.disk_read_bytes_sec + activeSample.disk_write_bytes_sec) / (1024 * 1024)).toFixed(2)} MB/s`
+                : `${stats.currentDiskMb} MB/s`}
+            </span>
+          </div>
+          <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2">
+            <span className="text-emerald-600 dark:text-emerald-400">
+              R: {activeSample ? (activeSample.disk_read_bytes_sec / (1024 * 1024)).toFixed(2) : '0.00'} MB/s
+            </span>
+            <span className="text-amber-600 dark:text-amber-400">
+              W: {activeSample ? (activeSample.disk_write_bytes_sec / (1024 * 1024)).toFixed(2) : '0.00'} MB/s
+            </span>
+          </div>
+        </div>
+
+        {/* Threads & Tasks Card */}
+        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Threads & Kernel Load
+            </span>
+            <div className="p-1.5 rounded-lg bg-purple-50 dark:bg-purple-950/50 text-purple-600 dark:text-purple-400">
+              <Activity size={14} />
+            </div>
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span className="text-2xl sm:text-3xl font-extrabold text-purple-600 dark:text-purple-400 font-mono tracking-tight">
+              {activeSample ? `${activeSample.thread_count}` : '0'}
+            </span>
+            <span className="text-xs text-slate-400 font-mono">
+              Threads
+            </span>
+          </div>
+          <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-1">
+            <span>Handles / Procs: </span>
+            <span className="font-semibold text-slate-700 dark:text-slate-300">
+              {activeSample ? activeSample.handle_count : 0}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Unified Timeline Scrubber & Streaming Controls */}
+      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
+        {/* Preset Range Buttons */}
+        <div className="flex items-center gap-1.5 w-full md:w-auto">
+          <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mr-1">
+            Window:
+          </span>
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
+            {[
+              { label: '10s', key: '10s' as const },
+              { label: '30s', key: '30s' as const },
+              { label: '1m', key: '1m' as const },
+              { label: '5m', key: '5m' as const },
+              { label: 'All', key: 'all' as const },
+            ].map((preset) => (
+              <button
+                key={preset.key}
+                onClick={() => handleSetPreset(preset.key)}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                  windowPreset === preset.key && isLiveTail
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Time Window Slider */}
+        <div className="flex-1 w-full flex items-center gap-3 px-2">
+          <span className="text-xs font-mono text-slate-400 shrink-0">
+            {isLiveTail ? `${Math.max(0, maxDurationSec - currentWindowSec)}s` : `${sliderOffsetSec}s`}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0, maxDurationSec - currentWindowSec)}
+            value={isLiveTail ? Math.max(0, maxDurationSec - currentWindowSec) : sliderOffsetSec}
+            onChange={(e) => {
+              setSliderOffsetSec(Number(e.target.value));
+              setIsLiveTail(false);
+            }}
+            className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-blue-600"
+          />
+          <span className="text-xs font-mono text-slate-400 shrink-0">
+            {maxDurationSec}s
+          </span>
+        </div>
+
+        {/* Live Tail Status Toggle */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => setIsLiveTail(true)}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold font-mono border transition ${
+              isLiveTail
+                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800/80 shadow-xs'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                isLiveTail ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+              }`}
+            />
+            {isLiveTail ? 'LIVE STREAMING (100ms)' : 'PAUSED (Click for Live)'}
+          </button>
+        </div>
+      </div>
+
+      {/* High-Visibility 2x2 Telemetry Canvas Grid with Exact Wall-Clock Timestamps */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* 1. CPU Utilization % */}
+        <MetricCard
+          title={selectedPid === 0 ? 'Total Operating System CPU %' : `${currentTargetName} CPU %`}
+          labels={labels}
+          currentValue={activeSample ? `${activeSample.cpu_total_pct.toFixed(1)}%` : '0.0%'}
+          peakValue={`${stats.peakCpu}%`}
+          avgValue={`${stats.avgCpu}%`}
+          datasets={[
+            {
+              label: 'Total CPU %',
+              data: visibleSamples.map((s) => s.cpu_total_pct),
+              borderColor: colors.cpuTotal,
+              backgroundColor: colors.cpuTotalFill,
+              fill: true,
+              borderWidth: 2,
+            },
+            {
+              label: 'User Space %',
+              data: visibleSamples.map((s) => s.cpu_user_pct),
+              borderColor: colors.cpuUser,
+              fill: false,
+              borderWidth: 1.5,
+            },
+            {
+              label: 'Kernel / Privileged %',
+              data: visibleSamples.map((s) => s.cpu_kernel_pct),
+              borderColor: colors.cpuKernel,
+              fill: false,
+              borderWidth: 1.5,
+            },
+          ]}
+          onHoverTimeIndex={setHoveredTimeIndex}
+          isMaximized={maximizedCard === 'cpu'}
+          onToggleMaximize={() =>
+            setMaximizedCard(maximizedCard === 'cpu' ? null : 'cpu')
+          }
+          isDarkTheme={isDarkTheme}
+        />
+
+        {/* 2. Memory Footprint */}
+        <MetricCard
+          title={selectedPid === 0 ? 'Total System RAM Allocation' : `${currentTargetName} Working Set RSS`}
+          labels={labels}
+          currentValue={
+            activeSample
+              ? `${(activeSample.memory_rss_bytes / (1024 * 1024)).toFixed(1)} MB`
+              : '0.0 MB'
+          }
+          peakValue={`${stats.peakRssMb} MB`}
+          datasets={[
+            {
+              label: selectedPid === 0 ? 'RAM Used (MB)' : 'Private Working Set (RSS MB)',
+              data: visibleSamples.map((s) => Number((s.memory_rss_bytes / (1024 * 1024)).toFixed(1))),
+              borderColor: colors.memRss,
+              backgroundColor: colors.memRssFill,
+              fill: true,
+              borderWidth: 2,
+            },
+            {
+              label: selectedPid === 0 ? 'Total Physical RAM (MB)' : 'Virtual Size / Commit (MB)',
+              data: visibleSamples.map((s) => Number((s.memory_vsz_bytes / (1024 * 1024)).toFixed(1))),
+              borderColor: colors.memVsz,
+              fill: false,
+              borderDash: [5, 5],
+              borderWidth: 1.5,
+            },
+          ]}
+          onHoverTimeIndex={setHoveredTimeIndex}
+          isMaximized={maximizedCard === 'memory'}
+          onToggleMaximize={() =>
+            setMaximizedCard(maximizedCard === 'memory' ? null : 'memory')
+          }
+          isDarkTheme={isDarkTheme}
+        />
+
+        {/* 3. Disk I/O Throughput */}
+        <MetricCard
+          title="Storage Disk I/O Throughput"
+          labels={labels}
+          currentValue={
+            activeSample
+              ? `R: ${(activeSample.disk_read_bytes_sec / (1024 * 1024)).toFixed(2)} | W: ${(activeSample.disk_write_bytes_sec / (1024 * 1024)).toFixed(2)} MB/s`
+              : '0.00 MB/s'
+          }
+          datasets={[
+            {
+              label: 'Disk Read (MB/s)',
+              data: visibleSamples.map((s) =>
+                Number((s.disk_read_bytes_sec / (1024 * 1024)).toFixed(2))
+              ),
+              borderColor: colors.diskRead,
+              fill: false,
+              borderWidth: 2,
+            },
+            {
+              label: 'Disk Write (MB/s)',
+              data: visibleSamples.map((s) =>
+                Number((s.disk_write_bytes_sec / (1024 * 1024)).toFixed(2))
+              ),
+              borderColor: colors.diskWrite,
+              fill: false,
+              borderWidth: 2,
+            },
+          ]}
+          onHoverTimeIndex={setHoveredTimeIndex}
+          isMaximized={maximizedCard === 'disk'}
+          onToggleMaximize={() =>
+            setMaximizedCard(maximizedCard === 'disk' ? null : 'disk')
+          }
+          isDarkTheme={isDarkTheme}
+        />
+
+        {/* 4. Threads & Handles */}
+        <MetricCard
+          title="Threads & Kernel Load"
+          labels={labels}
+          currentValue={
+            activeSample
+              ? `${activeSample.thread_count} Threads | ${activeSample.handle_count} Handles`
+              : '0 Threads'
+          }
+          datasets={[
+            {
+              label: 'Thread Count',
+              data: visibleSamples.map((s) => s.thread_count),
+              borderColor: colors.threads,
+              fill: false,
+              borderWidth: 2,
+            },
+            {
+              label: selectedPid === 0 ? 'Active System Processes' : 'Open Handles / FDs',
+              data: visibleSamples.map((s) => s.handle_count),
+              borderColor: colors.handles,
+              fill: false,
+              borderDash: [4, 4],
+              borderWidth: 1.5,
+            },
+          ]}
+          onHoverTimeIndex={setHoveredTimeIndex}
+          isMaximized={maximizedCard === 'threads'}
+          onToggleMaximize={() =>
+            setMaximizedCard(maximizedCard === 'threads' ? null : 'threads')
+          }
+          isDarkTheme={isDarkTheme}
+        />
+      </div>
+
+      {/* Target App Picker Dialog Modal */}
+      {showPicker && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col max-h-[80vh] animate-in fade-in zoom-in-95 duration-150">
+            {/* Modal Header */}
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                  Select Target Telemetry Application
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Choose an operating system level target or any running process
+                </p>
+              </div>
+              <button
+                onClick={() => setShowPicker(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Search Input */}
+            <div className="p-3 border-b border-slate-100 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900/50">
+              <div className="relative">
+                <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search applications by name or PID..."
+                  value={pickerSearch}
+                  onChange={(e) => setPickerSearch(e.target.value)}
+                  autoFocus
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            {/* List */}
+            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              {/* Option 0: Entire System */}
+              {(!pickerSearch || 'entire system global operating'.includes(pickerSearch.toLowerCase())) && (
+                <div
+                  onClick={() => {
+                    onSelectTargetPid(0);
+                    setShowPicker(false);
+                    setPickerSearch('');
+                  }}
+                  className={`p-2.5 rounded-xl cursor-pointer transition flex items-center justify-between border ${
+                    selectedPid === 0
+                      ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-800'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-900 border-transparent'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-950 flex items-center justify-center shrink-0">
+                      <AppIcon name="Entire System" size={20} />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        Entire System (Global OS Telemetry)
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono">
+                        Hardware CPU cores, system RAM, storage read/write
+                      </div>
+                    </div>
+                  </div>
+                  {selectedPid === 0 && <Check size={16} className="text-blue-600 dark:text-blue-400" />}
+                </div>
+              )}
+
+              {/* Running Processes */}
+              {processes
+                .filter((p) => {
+                  if (!pickerSearch) return true;
+                  return (
+                    p.name.toLowerCase().includes(pickerSearch.toLowerCase()) ||
+                    p.pid.toString().includes(pickerSearch) ||
+                    p.executable_path.toLowerCase().includes(pickerSearch.toLowerCase())
+                  );
+                })
+                .slice(0, 60)
+                .map((proc) => (
+                  <div
+                    key={proc.pid}
+                    onClick={() => {
+                      onSelectTargetPid(proc.pid);
+                      setShowPicker(false);
+                      setPickerSearch('');
+                    }}
+                    className={`p-2.5 rounded-xl cursor-pointer transition flex items-center justify-between border ${
+                      selectedPid === proc.pid
+                        ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-800'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-900 border-transparent'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                        <AppIcon name={proc.name} size={20} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                          <span className="truncate">{proc.name}</span>
+                          {proc.is_foreground && (
+                            <span className="text-[9px] bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 px-1.5 py-0.2 rounded font-semibold">
+                              FG
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono truncate">
+                          PID {proc.pid} · {proc.executable_path}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right font-mono text-xs shrink-0 ml-2">
+                      <div className="font-bold text-cyan-600 dark:text-cyan-400">
+                        {proc.cpu_usage.toFixed(1)}% CPU
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {(proc.memory_rss / (1024 * 1024)).toFixed(0)} MB
+                      </div>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active Recording Milestone Annotation Bar */}
+      {activeSession && (
+        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex items-center gap-3">
+          <Bookmark size={18} className="text-blue-500 shrink-0" />
+          <input
+            type="text"
+            placeholder="Log live milestone marker (e.g. 'Warmup Completed', '500 RPS Spiked', 'Cache Evicted')..."
+            value={annotationText}
+            onChange={(e) => setAnnotationText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleAddAnnotation();
+            }}
+            className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <button
+            onClick={handleAddAnnotation}
+            className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-semibold transition"
+          >
+            Mark
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
