@@ -1,7 +1,16 @@
 import { BenchmarkSession, ComparisonResult, DetailedProcessStack, ProcessInfo, TelemetrySample } from './types';
 
-const API_BASE = 'http://localhost:4820';
-const WS_BASE = 'ws://localhost:4820/ws';
+const isDev = typeof window !== 'undefined' && window.location.port === '5173';
+const API_BASE = isDev
+  ? 'http://localhost:4820'
+  : typeof window !== 'undefined'
+  ? window.location.origin
+  : 'http://localhost:4820';
+const WS_BASE = isDev
+  ? 'ws://localhost:4820/ws'
+  : typeof window !== 'undefined'
+  ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`
+  : 'ws://localhost:4820/ws';
 
 export async function fetchProcesses(): Promise<ProcessInfo[]> {
   const res = await fetch(`${API_BASE}/api/processes`);

@@ -225,6 +225,28 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Ensure monitored target is active in engine and continuous history is synced when switching back to telemetry
+  useEffect(() => {
+    if (activeTab === 'telemetry') {
+      selectMonitoredProcess(selectedPid).catch(() => {});
+      fetchRecentHistory([selectedPid])
+        .then((history) => {
+          if (history[selectedPid] && history[selectedPid].length > 0) {
+            setSamplesByPid((prev) => {
+              const existing = prev[selectedPid] || [];
+              const map = new Map<number, TelemetrySample>();
+              existing.forEach((s) => map.set(s.timestamp_ms, s));
+              history[selectedPid].forEach((s) => map.set(s.timestamp_ms, s));
+              const merged = Array.from(map.values()).sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+              const trimmed = merged.length > 3600 ? merged.slice(merged.length - 3600) : merged;
+              return { ...prev, [selectedPid]: trimmed };
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  }, [activeTab, selectedPid]);
+
   const refreshSessions = () => {
     fetchSessions()
       .then(setSessions)

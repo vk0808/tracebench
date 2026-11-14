@@ -4,6 +4,14 @@ import { fetchSessions, compareSessions, setMonitoredTargets } from '../api';
 import { MetricCard } from './MetricCard';
 import { AppIcon } from './AppIcon';
 import {
+  formatBytes,
+  formatBytesRate,
+  formatMemoryMb,
+  formatCpu,
+  formatCount,
+  formatDuration,
+} from '../utils/formatters';
+import {
   GitCompare,
   Plus,
   X,
@@ -52,7 +60,7 @@ interface ComparativeStudioViewProps {
   isDarkTheme?: boolean;
 }
 
-export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
+const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
   processes,
   samplesByPid,
   isDarkTheme = true,
@@ -478,7 +486,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2 mt-0.5">
                         <span>PID {app.pid}</span>
                         <span className="font-semibold text-slate-700 dark:text-slate-300">
-                          {app.currentCpu.toFixed(1)}% CPU
+                          {formatCpu(app.currentCpu)} CPU
                         </span>
                       </div>
                     </div>
@@ -545,6 +553,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                 title="Live Comparative CPU Utilization %"
                 labels={labels}
                 currentValue={`${comparedApps.length} Apps Overlaid`}
+                unit="percent"
                 datasets={comparedApps.map((app) => ({
                   label: `${app.name} (#${app.pid})`,
                   data: streamDataByPid[app.pid]?.cpu || [],
@@ -558,9 +567,10 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
 
               {/* 2. Memory Footprint Overlay */}
               <MetricCard
-                title="Live Comparative Memory Footprint (MB)"
+                title="Live Comparative Memory Footprint"
                 labels={labels}
                 currentValue={`${comparedApps.length} Apps Overlaid`}
+                unit="memoryMb"
                 datasets={comparedApps.map((app) => ({
                   label: `${app.name} (#${app.pid})`,
                   data: streamDataByPid[app.pid]?.memory || [],
@@ -574,9 +584,10 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
 
               {/* 3. Disk I/O Rate Overlay */}
               <MetricCard
-                title="Live Comparative Disk Throughput (MB/s)"
+                title="Live Comparative Disk Throughput"
                 labels={labels}
                 currentValue={`${comparedApps.length} Apps Overlaid`}
+                unit="diskMbSec"
                 datasets={comparedApps.map((app) => ({
                   label: `${app.name} (#${app.pid})`,
                   data: streamDataByPid[app.pid]?.disk || [],
@@ -593,6 +604,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                 title="Live Comparative Thread & Concurrency Count"
                 labels={labels}
                 currentValue={`${comparedApps.length} Apps Overlaid`}
+                unit="count"
                 datasets={comparedApps.map((app) => ({
                   label: `${app.name} (#${app.pid})`,
                   data: streamDataByPid[app.pid]?.threads || [],
@@ -641,13 +653,13 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                         <div className="bg-slate-50 dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 text-right">
                           <span className="text-[9px] text-slate-400 uppercase block">CPU</span>
                           <span className="font-bold text-cyan-600 dark:text-cyan-400">
-                            {stat ? `${stat.currentCpu.toFixed(1)}%` : '0%'}
+                            {stat ? formatCpu(stat.currentCpu) : '0.0%'}
                           </span>
                         </div>
                         <div className="bg-slate-50 dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 text-right">
                           <span className="text-[9px] text-slate-400 uppercase block">RAM</span>
                           <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                            {stat ? `${stat.currentRssMb.toFixed(0)} MB` : '0 MB'}
+                            {stat ? formatMemoryMb(stat.currentRssMb) : '0 MB'}
                           </span>
                         </div>
                       </div>
@@ -658,9 +670,10 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                       <MetricCard
                         title={`${app.name} — Individual CPU Utilization`}
                         labels={appData.labels.length > 0 ? appData.labels : labels}
-                        currentValue={stat ? `${stat.currentCpu.toFixed(1)}%` : '0.0%'}
-                        peakValue={stat ? `${stat.peakCpu.toFixed(1)}%` : '0.0%'}
-                        avgValue={stat ? `${stat.avgCpu.toFixed(1)}%` : '0.0%'}
+                        currentValue={stat ? formatCpu(stat.currentCpu) : '0.0%'}
+                        peakValue={stat ? formatCpu(stat.peakCpu) : '0.0%'}
+                        avgValue={stat ? formatCpu(stat.avgCpu) : '0.0%'}
+                        unit="percent"
                         datasets={[
                           {
                             label: `${app.name} CPU %`,
@@ -678,11 +691,12 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                       <MetricCard
                         title={`${app.name} — Individual Working Set Memory`}
                         labels={appData.labels.length > 0 ? appData.labels : labels}
-                        currentValue={stat ? `${stat.currentRssMb.toFixed(1)} MB` : '0.0 MB'}
-                        peakValue={stat ? `${stat.peakRssMb.toFixed(1)} MB` : '0.0 MB'}
+                        currentValue={stat ? formatMemoryMb(stat.currentRssMb) : '0 MB'}
+                        peakValue={stat ? formatMemoryMb(stat.peakRssMb) : '0 MB'}
+                        unit="memoryMb"
                         datasets={[
                           {
-                            label: `${app.name} RAM (MB)`,
+                            label: `${app.name} RAM`,
                             data: appData.rawMemory?.length > 0 ? appData.rawMemory : appData.memory,
                             borderColor: '#818cf8',
                             backgroundColor: 'rgba(129, 140, 248, 0.08)',
@@ -742,22 +756,22 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                         </span>
                       </td>
                       <td className="py-3 px-3 font-bold text-cyan-600 dark:text-cyan-400">
-                        {app.currentCpu.toFixed(1)}%
+                        {formatCpu(app.currentCpu)}
                       </td>
                       <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                        {app.peakCpu.toFixed(1)}%
+                        {formatCpu(app.peakCpu)}
                       </td>
                       <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                        {app.avgCpu.toFixed(1)}%
+                        {formatCpu(app.avgCpu)}
                       </td>
                       <td className="py-3 px-3 font-bold text-indigo-600 dark:text-indigo-400">
-                        {app.currentRssMb.toFixed(1)} MB
+                        {formatMemoryMb(app.currentRssMb)}
                       </td>
                       <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                        {app.peakRssMb.toFixed(1)} MB
+                        {formatMemoryMb(app.peakRssMb)}
                       </td>
                       <td className="py-3 px-3 text-emerald-600 dark:text-emerald-400">
-                        {app.diskRateMb.toFixed(2)} MB/s
+                        {formatBytesRate(app.diskRateMb * 1024 * 1024)}
                       </td>
                       <td className="py-3 px-3">
                         <span className="text-[10px] font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 px-2.5 py-0.5 rounded-full border border-slate-200 dark:border-slate-700">
@@ -940,3 +954,5 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
     </div>
   );
 };
+
+export const ComparativeStudioView = React.memo(ComparativeStudioViewComponent);

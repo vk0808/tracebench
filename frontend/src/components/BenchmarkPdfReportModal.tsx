@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { BenchmarkSession, TelemetrySample } from '../types';
+import { formatBytes, formatCpu, formatDuration, formatCount } from '../utils/formatters';
 import {
   FileText,
   Printer,
@@ -287,26 +288,28 @@ export const BenchmarkPdfReportModal: React.FC<BenchmarkPdfReportModalProps> = (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                   <span className="text-slate-500 block text-[10px] uppercase font-bold">Duration</span>
-                  <span className="text-xl font-black text-slate-900 font-mono">{durSec}s</span>
+                  <span className="text-xl font-black text-slate-900 font-mono">
+                    {formatDuration(session.duration_ms / 1000)}
+                  </span>
                   <span className="text-[10px] text-slate-500 block mt-0.5 font-mono">
-                    {session.sample_count || 0} samples @ 100ms
+                    {formatCount(session.sample_count)} samples @ 100ms
                   </span>
                 </div>
 
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                   <span className="text-slate-500 block text-[10px] uppercase font-bold">Peak CPU Load</span>
                   <span className="text-xl font-black text-amber-600 font-mono">
-                    {session.peak_cpu_pct?.toFixed(1) || 0}%
+                    {formatCpu(session.peak_cpu_pct)}
                   </span>
                   <span className="text-[10px] text-slate-500 block mt-0.5 font-mono">
-                    Avg: {session.avg_cpu_pct?.toFixed(1) || 0}%
+                    Avg: {formatCpu(session.avg_cpu_pct)}
                   </span>
                 </div>
 
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                   <span className="text-slate-500 block text-[10px] uppercase font-bold">Peak Memory (RSS)</span>
                   <span className="text-xl font-black text-purple-700 font-mono">
-                    {peakRssMb} MB
+                    {formatBytes(session.peak_rss_bytes)}
                   </span>
                   <span className="text-[10px] text-slate-500 block mt-0.5">
                     Private Working Set
@@ -316,10 +319,10 @@ export const BenchmarkPdfReportModal: React.FC<BenchmarkPdfReportModalProps> = (
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                   <span className="text-slate-500 block text-[10px] uppercase font-bold">Total Disk I/O</span>
                   <span className="text-xl font-black text-emerald-700 font-mono">
-                    {(Number(totalReadMb) + Number(totalWriteMb)).toFixed(1)} MB
+                    {formatBytes((session.total_disk_read_bytes || 0) + (session.total_disk_write_bytes || 0))}
                   </span>
                   <span className="text-[10px] text-slate-500 block mt-0.5 font-mono">
-                    R: {totalReadMb}MB | W: {totalWriteMb}MB
+                    R: {formatBytes(session.total_disk_read_bytes)} | W: {formatBytes(session.total_disk_write_bytes)}
                   </span>
                 </div>
               </div>

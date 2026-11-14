@@ -43,7 +43,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[HTTP/WS] Server listening on http://{}", addr);
 
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--open") {
+    let no_open = args.iter().any(|a| a == "--no-open" || a == "-n");
+    if !no_open {
         let url = "http://127.0.0.1:4820";
         #[cfg(windows)]
         {

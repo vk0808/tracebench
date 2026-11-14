@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { BenchmarkSession, TelemetrySample } from '../types';
 import { fetchSessionSamples, updateSessionMetadata } from '../api';
 import { BenchmarkPdfReportModal } from './BenchmarkPdfReportModal';
+import { formatBytes, formatCpu, formatDuration, formatCount } from '../utils/formatters';
 import {
   FileText,
   Play,
@@ -303,27 +304,29 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs pt-1">
                   <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
                     <span className="text-slate-500 block text-[10px] uppercase font-bold">Duration</span>
-                    <span className="font-mono text-slate-900 dark:text-slate-100 font-bold">{durSec}s</span>
+                    <span className="font-mono text-slate-900 dark:text-slate-100 font-bold">
+                      {formatDuration(s.duration_ms / 1000)}
+                    </span>
                   </div>
 
                   <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
                     <span className="text-slate-500 block text-[10px] uppercase font-bold">100ms Samples</span>
                     <span className="font-mono text-blue-600 dark:text-blue-400 font-bold">
-                      {s.sample_count || 0} ticks
+                      {formatCount(s.sample_count)} ticks
                     </span>
                   </div>
 
                   <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
                     <span className="text-slate-500 block text-[10px] uppercase font-bold">Peak CPU</span>
                     <span className="font-mono text-amber-600 dark:text-amber-400 font-bold">
-                      {s.peak_cpu_pct?.toFixed(1) || 0}%
+                      {formatCpu(s.peak_cpu_pct)}
                     </span>
                   </div>
 
                   <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
                     <span className="text-slate-500 block text-[10px] uppercase font-bold">Peak RAM RSS</span>
                     <span className="font-mono text-purple-600 dark:text-purple-400 font-bold">
-                      {peakRssMb} MB
+                      {formatBytes(s.peak_rss_bytes)}
                     </span>
                   </div>
 

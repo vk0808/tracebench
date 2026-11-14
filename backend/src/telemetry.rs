@@ -817,11 +817,14 @@ impl TelemetryEngine {
 
     pub async fn run_sampling_loop(&self) {
         let mut interval = tokio::time::interval(Duration::from_millis(100));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut tick_counter: u64 = 0;
 
-        // Caches to avoid expensive Windows kernel handle queries and process tree walks every 100ms
+        // Caches to avoid expensive Windows kernel handle queries, thread walks, and commit queries every 100ms
         let mut cached_tree_pids: HashMap<u32, HashSet<u32>> = HashMap::new();
         let mut cached_tree_handles: HashMap<u32, u32> = HashMap::new();
+        let mut cached_tree_threads: HashMap<u32, u32> = HashMap::new();
+        let mut cached_tree_commit: HashMap<u32, u64> = HashMap::new();
         let mut cached_global_threads: u32 = 0;
 
         loop {
@@ -850,7 +853,14 @@ impl TelemetryEngine {
                 }
             };
 
-            // Update process tree & handle counts only every 20 ticks (2 seconds) to keep overhead < 0.2%
+            // Adaptive power-efficiency: When no client is watching via WS and no benchmark is recording,
+            // throttle sampling to 1 Hz (every 10 ticks) to maintain background history while consuming <0.1% CPU.
+            let is_watching = self.sample_broadcaster.receiver_count() > 0;
+            if !is_recording && !is_watching && tick_counter % 10 != 1 {
+                continue;
+            }
+
+            // Update process tree, thread counts & handle counts only every 20 ticks (2 seconds) to keep overhead < 0.1%
             let should_refresh_tree = tick_counter % 20 == 1;
             if should_refresh_tree {
                 let sys = self.sys.read();
@@ -858,11 +868,31 @@ impl TelemetryEngine {
                     if target_pid > 0 {
                         let tree = Self::collect_process_tree_pids(&sys, target_pid);
                         let mut handles = 0;
+                        let mut threads = 0;
                         for &p in &tree {
                             handles += self.get_process_handle_count(p);
+                            if let Some(proc) = sys.process(Pid::from_u32(p)) {
+                                threads += proc.tasks().map(|t| t.len() as u32).unwrap_or(1);
+                            } else {
+                                threads += 1;
+                            }
                         }
                         cached_tree_handles.insert(target_pid, handles);
+                        cached_tree_threads.insert(target_pid, threads.max(1));
                         cached_tree_pids.insert(target_pid, tree);
+                    }
+                }
+            }
+
+            // Update process commit memory charge every 5 ticks (500ms)
+            if tick_counter % 5 == 1 {
+                for &target_pid in &target_pids {
+                    if target_pid > 0 {
+                        #[cfg(windows)]
+                        let c = get_process_commit_bytes(target_pid);
+                        #[cfg(not(windows))]
+                        let c = 0;
+                        cached_tree_commit.insert(target_pid, c);
                     }
                 }
             }
@@ -885,17 +915,23 @@ impl TelemetryEngine {
             {
                 let mut sys = self.sys.write();
                 sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
-                if tick_counter % 5 == 1 {
+                let should_refresh_mem = tick_counter % 5 == 1;
+                if should_refresh_mem {
                     sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
                 }
 
                 if !all_pids_to_refresh.is_empty() {
-                    sys.refresh_processes_specifics(
-                        sysinfo::ProcessesToUpdate::Some(&all_pids_to_refresh),
+                    let refresh_kind = if should_refresh_mem {
                         ProcessRefreshKind::new()
                             .with_cpu()
                             .with_memory()
-                            .with_disk_usage(),
+                            .with_disk_usage()
+                    } else {
+                        ProcessRefreshKind::new().with_cpu()
+                    };
+                    sys.refresh_processes_specifics(
+                        sysinfo::ProcessesToUpdate::Some(&all_pids_to_refresh),
+                        refresh_kind,
                     );
                 }
             }
@@ -954,7 +990,6 @@ impl TelemetryEngine {
                     let mut total_rss: u64 = 0;
                     let mut total_disk_read: u64 = 0;
                     let mut total_disk_write: u64 = 0;
-                    let mut total_threads: u32 = 0;
                     let mut is_tree_foreground = false;
 
                     for p in &tree_pids {
@@ -963,7 +998,6 @@ impl TelemetryEngine {
                             total_rss += proc.memory();
                             total_disk_read += proc.disk_usage().read_bytes;
                             total_disk_write += proc.disk_usage().written_bytes;
-                            total_threads += proc.tasks().map(|t| t.len() as u32).unwrap_or(1);
 
                             if fg_pid.map(|fg| fg == *p).unwrap_or(false) {
                                  is_tree_foreground = true;
@@ -971,13 +1005,9 @@ impl TelemetryEngine {
                         }
                     }
 
-                    #[cfg(windows)]
-                    let total_commit = {
-                        let c = get_process_commit_bytes(target_pid);
-                        if c > 0 { c } else { total_rss }
-                    };
-                    #[cfg(not(windows))]
-                    let total_commit = total_rss;
+                    let total_threads = *cached_tree_threads.get(&target_pid).unwrap_or(&1);
+                    let commit_cached = *cached_tree_commit.get(&target_pid).unwrap_or(&0);
+                    let total_commit = if commit_cached > 0 { commit_cached } else { total_rss };
 
                     let normalized_cpu = (total_cpu / num_cpus).min(100.0);
                     let total_handles = *cached_tree_handles.get(&target_pid).unwrap_or(&0);
@@ -1042,7 +1072,8 @@ impl TelemetryEngine {
     }
 
     pub async fn run_process_refresh_loop(&self) {
-        let mut interval = tokio::time::interval(Duration::from_millis(6000));
+        let mut interval = tokio::time::interval(Duration::from_millis(10000));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut tick: u64 = 0;
         loop {
             interval.tick().await;
@@ -1052,7 +1083,6 @@ impl TelemetryEngine {
             if self.process_broadcaster.receiver_count() > 0 {
                 {
                     let mut sys = self.sys.write();
-                    sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
                     if tick % 2 == 1 {
                         sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
                     }

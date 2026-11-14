@@ -14,6 +14,7 @@ import {
 import zoomPlugin from 'chartjs-plugin-zoom';
 import { Line } from 'react-chartjs-2';
 import { ZoomIn, ZoomOut, RotateCcw, Maximize2, Minimize2 } from 'lucide-react';
+import { formatMetricByType } from '../utils/formatters';
 
 ChartJS.register(
   CategoryScale,
@@ -45,7 +46,7 @@ interface MetricCardProps {
   currentValue: string;
   peakValue?: string;
   avgValue?: string;
-  unit?: string;
+  unit?: 'percent' | 'memoryMb' | 'bytes' | 'bytesRate' | 'count' | 'diskMbSec' | string;
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
   onHoverTimeIndex?: (index: number | null) => void;
@@ -53,13 +54,14 @@ interface MetricCardProps {
   heightClass?: string;
 }
 
-export const MetricCard: React.FC<MetricCardProps> = ({
+const MetricCardComponent: React.FC<MetricCardProps> = ({
   title,
   labels,
   datasets,
   currentValue,
   peakValue,
   avgValue,
+  unit,
   isMaximized = false,
   onToggleMaximize,
   onHoverTimeIndex,
@@ -134,6 +136,13 @@ export const MetricCard: React.FC<MetricCardProps> = ({
             }
             return '';
           },
+          label: (context) => {
+            const datasetLabel = context.dataset.label || '';
+            const rawY = context.parsed.y;
+            if (rawY === null || rawY === undefined) return datasetLabel;
+            const formatted = formatMetricByType(rawY, unit);
+            return datasetLabel ? `${datasetLabel}: ${formatted}` : formatted;
+          },
           labelColor: (context) => {
             const color = (context.dataset.borderColor as string) || '#38bdf8';
             return {
@@ -191,6 +200,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
           color: tickColor,
           font: { size: 10, family: 'ui-monospace, monospace' },
           padding: 6,
+          callback: (value) => formatMetricByType(Number(value), unit),
         },
       },
     },
@@ -281,3 +291,5 @@ export const MetricCard: React.FC<MetricCardProps> = ({
     </div>
   );
 };
+
+export const MetricCard = React.memo(MetricCardComponent);

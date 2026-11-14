@@ -3,6 +3,14 @@ import { BenchmarkSession, ProcessInfo, TelemetrySample } from '../types';
 import { MetricCard } from './MetricCard';
 import { AppIcon } from './AppIcon';
 import {
+  formatBytes,
+  formatBytesRate,
+  formatMemoryMb,
+  formatCpu,
+  formatCount,
+  formatDuration,
+} from '../utils/formatters';
+import {
   Square,
   Bookmark,
   Play,
@@ -141,12 +149,12 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   const stats = useMemo(() => {
     if (samples.length === 0) {
       return {
-        peakCpu: '0.0',
-        avgCpu: '0.0',
-        peakRssMb: '0.0',
-        currentCpu: '0.0',
-        currentRssMb: '0.0',
-        currentDiskMb: '0.00',
+        peakCpu: 0,
+        avgCpu: 0,
+        peakRssMb: 0,
+        currentCpu: 0,
+        currentRssMb: 0,
+        currentDiskBytesSec: 0,
       };
     }
     let totalCpu = 0;
@@ -159,12 +167,12 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
     }
     const latest = samples[samples.length - 1];
     return {
-      peakCpu: peakCpu.toFixed(1),
-      avgCpu: (totalCpu / samples.length).toFixed(1),
-      peakRssMb: (peakRss / (1024 * 1024)).toFixed(1),
-      currentCpu: latest.cpu_total_pct.toFixed(1),
-      currentRssMb: (latest.memory_rss_bytes / (1024 * 1024)).toFixed(1),
-      currentDiskMb: ((latest.disk_read_bytes_sec + latest.disk_write_bytes_sec) / (1024 * 1024)).toFixed(2),
+      peakCpu,
+      avgCpu: totalCpu / samples.length,
+      peakRssMb: peakRss / (1024 * 1024),
+      currentCpu: latest.cpu_total_pct,
+      currentRssMb: latest.memory_rss_bytes / (1024 * 1024),
+      currentDiskBytesSec: latest.disk_read_bytes_sec + latest.disk_write_bytes_sec,
     };
   }, [samples]);
 
@@ -325,17 +333,17 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-extrabold text-cyan-600 dark:text-cyan-400 font-mono tracking-tight">
-              {activeSample ? `${activeSample.cpu_total_pct.toFixed(1)}%` : `${stats.currentCpu}%`}
+              {activeSample ? formatCpu(activeSample.cpu_total_pct) : formatCpu(stats.currentCpu)}
             </span>
             <span className="text-xs text-slate-400 font-mono">
-              Peak {stats.peakCpu}%
+              Peak {formatCpu(stats.peakCpu)}
             </span>
           </div>
           <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2">
             <span className="inline-block w-2 h-2 rounded-full bg-emerald-500" />
-            <span>User {activeSample ? activeSample.cpu_user_pct.toFixed(1) : '0.0'}%</span>
+            <span>User {activeSample ? formatCpu(activeSample.cpu_user_pct) : '0.0%'}</span>
             <span className="inline-block w-2 h-2 rounded-full bg-rose-500 ml-1" />
-            <span>Kernel {activeSample ? activeSample.cpu_kernel_pct.toFixed(1) : '0.0'}%</span>
+            <span>Kernel {activeSample ? formatCpu(activeSample.cpu_kernel_pct) : '0.0%'}</span>
           </div>
         </div>
 
@@ -352,17 +360,17 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-extrabold text-indigo-600 dark:text-indigo-400 font-mono tracking-tight">
               {activeSample
-                ? `${(activeSample.memory_rss_bytes / (1024 * 1024)).toFixed(0)} MB`
-                : `${stats.currentRssMb} MB`}
+                ? formatBytes(activeSample.memory_rss_bytes)
+                : formatMemoryMb(stats.currentRssMb)}
             </span>
             <span className="text-xs text-slate-400 font-mono">
-              Peak {stats.peakRssMb} MB
+              Peak {formatMemoryMb(stats.peakRssMb)}
             </span>
           </div>
           <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-1 truncate">
             <span>Commit: </span>
             <span className="font-semibold text-slate-700 dark:text-slate-300">
-              {activeSample ? `${(activeSample.memory_vsz_bytes / (1024 * 1024)).toFixed(0)} MB` : '—'}
+              {activeSample ? formatBytes(activeSample.memory_vsz_bytes) : '—'}
             </span>
           </div>
         </div>
@@ -380,16 +388,17 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 font-mono tracking-tight">
               {activeSample
-                ? `${((activeSample.disk_read_bytes_sec + activeSample.disk_write_bytes_sec) / (1024 * 1024)).toFixed(2)} MB/s`
-                : `${stats.currentDiskMb} MB/s`}
+                ? formatBytesRate(activeSample.disk_read_bytes_sec + activeSample.disk_write_bytes_sec)
+                : formatBytesRate(stats.currentDiskBytesSec)}
             </span>
           </div>
           <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2">
             <span className="text-emerald-600 dark:text-emerald-400">
-              R: {activeSample ? (activeSample.disk_read_bytes_sec / (1024 * 1024)).toFixed(2) : '0.00'} MB/s
+              R: {activeSample ? formatBytesRate(activeSample.disk_read_bytes_sec) : '0 B/s'}
             </span>
+            <span className="text-slate-300 dark:text-slate-700">|</span>
             <span className="text-amber-600 dark:text-amber-400">
-              W: {activeSample ? (activeSample.disk_write_bytes_sec / (1024 * 1024)).toFixed(2) : '0.00'} MB/s
+              W: {activeSample ? formatBytesRate(activeSample.disk_write_bytes_sec) : '0 B/s'}
             </span>
           </div>
         </div>
@@ -406,7 +415,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-extrabold text-purple-600 dark:text-purple-400 font-mono tracking-tight">
-              {activeSample ? `${activeSample.thread_count}` : '0'}
+              {activeSample ? `${formatCount(activeSample.thread_count)}` : '0'}
             </span>
             <span className="text-xs text-slate-400 font-mono">
               Threads
@@ -415,7 +424,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-1">
             <span>Handles / Procs: </span>
             <span className="font-semibold text-slate-700 dark:text-slate-300">
-              {activeSample ? activeSample.handle_count : 0}
+              {activeSample ? formatCount(activeSample.handle_count) : '0'}
             </span>
           </div>
         </div>
@@ -498,9 +507,10 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
         <MetricCard
           title={selectedPid === 0 ? 'Total Operating System CPU %' : `${currentTargetName} CPU %`}
           labels={labels}
-          currentValue={activeSample ? `${activeSample.cpu_total_pct.toFixed(1)}%` : '0.0%'}
-          peakValue={`${stats.peakCpu}%`}
-          avgValue={`${stats.avgCpu}%`}
+          currentValue={activeSample ? formatCpu(activeSample.cpu_total_pct) : '0.0%'}
+          peakValue={formatCpu(stats.peakCpu)}
+          avgValue={formatCpu(stats.avgCpu)}
+          unit="percent"
           datasets={[
             {
               label: 'Total CPU %',
@@ -539,13 +549,14 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           labels={labels}
           currentValue={
             activeSample
-              ? `${(activeSample.memory_rss_bytes / (1024 * 1024)).toFixed(1)} MB`
-              : '0.0 MB'
+              ? formatBytes(activeSample.memory_rss_bytes)
+              : '0 B'
           }
-          peakValue={`${stats.peakRssMb} MB`}
+          peakValue={formatMemoryMb(stats.peakRssMb)}
+          unit="memoryMb"
           datasets={[
             {
-              label: selectedPid === 0 ? 'RAM Used (MB)' : 'Private Working Set (RSS MB)',
+              label: selectedPid === 0 ? 'RAM Used' : 'Private Working Set (RSS)',
               data: visibleSamples.map((s) => Number((s.memory_rss_bytes / (1024 * 1024)).toFixed(1))),
               borderColor: colors.memRss,
               backgroundColor: colors.memRssFill,
@@ -553,7 +564,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
               borderWidth: 2,
             },
             {
-              label: selectedPid === 0 ? 'Total OS Commit (MB)' : 'Private Commit (MB)',
+              label: selectedPid === 0 ? 'Total OS Commit' : 'Private Commit',
               data: visibleSamples.map((s) => Number((s.memory_vsz_bytes / (1024 * 1024)).toFixed(1))),
               borderColor: colors.memVsz,
               fill: false,
@@ -575,12 +586,13 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           labels={labels}
           currentValue={
             activeSample
-              ? `R: ${(activeSample.disk_read_bytes_sec / (1024 * 1024)).toFixed(2)} | W: ${(activeSample.disk_write_bytes_sec / (1024 * 1024)).toFixed(2)} MB/s`
-              : '0.00 MB/s'
+              ? `R: ${formatBytesRate(activeSample.disk_read_bytes_sec)} | W: ${formatBytesRate(activeSample.disk_write_bytes_sec)}`
+              : '0 B/s'
           }
+          unit="diskMbSec"
           datasets={[
             {
-              label: 'Disk Read (MB/s)',
+              label: 'Disk Read',
               data: visibleSamples.map((s) =>
                 Number((s.disk_read_bytes_sec / (1024 * 1024)).toFixed(2))
               ),
@@ -589,7 +601,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
               borderWidth: 2,
             },
             {
-              label: 'Disk Write (MB/s)',
+              label: 'Disk Write',
               data: visibleSamples.map((s) =>
                 Number((s.disk_write_bytes_sec / (1024 * 1024)).toFixed(2))
               ),
@@ -612,9 +624,10 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           labels={labels}
           currentValue={
             activeSample
-              ? `${activeSample.thread_count} Threads | ${activeSample.handle_count} Handles`
+              ? `${formatCount(activeSample.thread_count)} Threads | ${formatCount(activeSample.handle_count)} Handles`
               : '0 Threads'
           }
+          unit="count"
           datasets={[
             {
               label: 'Thread Count',

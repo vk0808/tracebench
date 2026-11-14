@@ -37,11 +37,17 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         .route("/ws", get(websocket_handler))
         .with_state(Arc::new(engine));
 
-    let dist_candidates = [
+    let mut dist_candidates = vec![
         std::path::PathBuf::from("dist"),
         std::path::PathBuf::from("../frontend/dist"),
         std::path::PathBuf::from("frontend/dist"),
     ];
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(parent) = exe_path.parent() {
+            dist_candidates.insert(0, parent.join("dist"));
+        }
+    }
 
     for path in &dist_candidates {
         let index_html = path.join("index.html");

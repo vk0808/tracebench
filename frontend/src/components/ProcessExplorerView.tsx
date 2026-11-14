@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ProcessInfo } from '../types';
 import { AppIcon } from './AppIcon';
 import { Search, Play, Info, RefreshCw, Eye, Layers } from 'lucide-react';
+import { formatBytes, formatCpu, formatCount } from '../utils/formatters';
 
 interface ProcessExplorerViewProps {
   processes: ProcessInfo[];
@@ -11,7 +12,7 @@ interface ProcessExplorerViewProps {
   onRefresh?: () => void;
 }
 
-export const ProcessExplorerView: React.FC<ProcessExplorerViewProps> = ({
+const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
   processes,
   onSelectProcessForInspect,
   onRequestRecordProcess,
@@ -190,7 +191,7 @@ export const ProcessExplorerView: React.FC<ProcessExplorerViewProps> = ({
                                 : 'text-slate-700 dark:text-slate-300'
                             }`}
                           >
-                            {Math.min(Math.max(proc.cpu_usage, 0), 100.0).toFixed(1)}%
+                            {formatCpu(proc.cpu_usage)}
                           </span>
                           <div className="w-16 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden hidden sm:block">
                             <div
@@ -202,14 +203,14 @@ export const ProcessExplorerView: React.FC<ProcessExplorerViewProps> = ({
                       </td>
 
                       {/* Memory RSS */}
-                      <td className="py-3 px-4 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                        {memMb} MB
+                      <td className="py-3 px-4 font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                        {formatBytes(proc.memory_rss)}
                       </td>
 
                       {/* Threads & Children */}
                       <td className="py-3 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         <span className="font-mono text-slate-800 dark:text-slate-200 font-semibold">
-                          {proc.thread_count}
+                          {formatCount(proc.thread_count)}
                         </span>{' '}
                         th
                         {proc.children_pids.length > 0 && (
@@ -257,3 +258,5 @@ export const ProcessExplorerView: React.FC<ProcessExplorerViewProps> = ({
     </div>
   );
 };
+
+export const ProcessExplorerView = React.memo(ProcessExplorerViewComponent);
