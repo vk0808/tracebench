@@ -32,13 +32,18 @@ interface ComparedApp {
 }
 
 const PALETTE = [
-  { color: '#0ea5e9', fill: 'rgba(14, 165, 233, 0.08)' }, // Sky 500
-  { color: '#10b981', fill: 'rgba(16, 185, 129, 0.08)' }, // Emerald 500
-  { color: '#f59e0b', fill: 'rgba(245, 158, 11, 0.08)' }, // Amber 500
-  { color: '#a855f7', fill: 'rgba(168, 85, 247, 0.08)' }, // Purple 500
-  { color: '#f43f5e', fill: 'rgba(244, 63, 94, 0.08)' },  // Rose 500
-  { color: '#06b6d4', fill: 'rgba(6, 182, 212, 0.08)' },  // Cyan 500
-  { color: '#8b5cf6', fill: 'rgba(139, 92, 246, 0.08)' }, // Violet 500
+  { color: '#0ea5e9', fill: 'rgba(14, 165, 233, 0.08)', name: 'Sky' },
+  { color: '#10b981', fill: 'rgba(16, 185, 129, 0.08)', name: 'Emerald' },
+  { color: '#f59e0b', fill: 'rgba(245, 158, 11, 0.08)', name: 'Amber' },
+  { color: '#a855f7', fill: 'rgba(168, 85, 247, 0.08)', name: 'Purple' },
+  { color: '#f43f5e', fill: 'rgba(244, 63, 94, 0.08)', name: 'Rose' },
+  { color: '#06b6d4', fill: 'rgba(6, 182, 212, 0.08)', name: 'Cyan' },
+  { color: '#8b5cf6', fill: 'rgba(139, 92, 246, 0.08)', name: 'Violet' },
+  { color: '#ec4899', fill: 'rgba(236, 72, 153, 0.08)', name: 'Pink' },
+  { color: '#22c55e', fill: 'rgba(34, 197, 94, 0.08)', name: 'Green' },
+  { color: '#f97316', fill: 'rgba(249, 115, 22, 0.08)', name: 'Orange' },
+  { color: '#3b82f6', fill: 'rgba(59, 130, 246, 0.08)', name: 'Blue' },
+  { color: '#14b8a6', fill: 'rgba(20, 184, 166, 0.08)', name: 'Teal' },
 ];
 
 interface ComparativeStudioViewProps {
@@ -78,6 +83,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
   const [showAddModal, setShowAddModal] = useState(false);
   const [addSearchTerm, setAddSearchTerm] = useState('');
   const [windowPoints, setWindowPoints] = useState<number>(40); // Smooth fixed rolling window of 40 samples
+  const [colorPickerPid, setColorPickerPid] = useState<number | null>(null);
 
   // Historical Comparison State
   const [sessions, setSessions] = useState<BenchmarkSession[]>([]);
@@ -153,6 +159,15 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
     const next = comparedApps.filter((a) => a.pid !== pid);
     setComparedApps(next);
     syncMonitoredTargets(next);
+  };
+
+  const handleUpdateAppColor = (pid: number, color: string, fill: string) => {
+    const next = comparedApps.map((a) =>
+      a.pid === pid ? { ...a, color, fillColor: fill } : a
+    );
+    setComparedApps(next);
+    syncMonitoredTargets(next);
+    setColorPickerPid(null);
   };
 
   // Compute stats for each compared app (Maintains STABLE order of comparedApps)
@@ -417,7 +432,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
               {appStats.map((app) => (
                 <div
                   key={app.pid}
-                  className="bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800/80 rounded-xl p-3 flex items-center justify-between gap-2 shadow-2xs"
+                  className="bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800/80 rounded-xl p-3 flex items-center justify-between gap-2 shadow-2xs relative"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
@@ -425,10 +440,39 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1.5">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: app.color }}
-                        />
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setColorPickerPid(colorPickerPid === app.pid ? null : app.pid);
+                            }}
+                            className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/20 shadow-xs hover:scale-125 transition cursor-pointer block"
+                            style={{ backgroundColor: app.color }}
+                            title="Click to change application trace color"
+                          />
+                          {colorPickerPid === app.pid && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute top-full left-0 mt-2 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 grid grid-cols-4 gap-1.5 w-36 animate-in fade-in"
+                            >
+                              {PALETTE.map((pal) => (
+                                <button
+                                  key={pal.color}
+                                  type="button"
+                                  onClick={() => handleUpdateAppColor(app.pid, pal.color, pal.fill)}
+                                  className={`w-6 h-6 rounded-lg transition hover:scale-110 cursor-pointer flex items-center justify-center ${
+                                    app.color === pal.color
+                                      ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-slate-900'
+                                      : ''
+                                  }`}
+                                  style={{ backgroundColor: pal.color }}
+                                  title={pal.name}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
                         <span className="truncate">{app.name}</span>
                       </div>
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2 mt-0.5">

@@ -190,12 +190,12 @@ export const ProcessExplorerView: React.FC<ProcessExplorerViewProps> = ({
                                 : 'text-slate-700 dark:text-slate-300'
                             }`}
                           >
-                            {Math.min(proc.cpu_usage, 100.0).toFixed(1)}%
+                            {Math.min(Math.max(proc.cpu_usage, 0), 100.0).toFixed(1)}%
                           </span>
                           <div className="w-16 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden hidden sm:block">
                             <div
                               className="h-full bg-blue-600 rounded-full"
-                              style={{ width: `${Math.min(proc.cpu_usage, 100)}%` }}
+                              style={{ width: `${Math.min(Math.max(proc.cpu_usage, 0), 100)}%` }}
                             />
                           </div>
                         </div>

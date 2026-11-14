@@ -139,6 +139,39 @@ export const AppIcon: React.FC<AppIconProps> = ({ name, pid, className = '', siz
     );
   }
 
+  // 4.1 Snipping Tool / Screen Sketch
+  if (lower.includes('snippingtool') || lower.includes('screensketch') || lower.includes('snip')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" className={className}>
+        <rect width="24" height="24" rx="5" fill="#0284c7" />
+        <circle cx="8" cy="8" r="3" stroke="#fff" strokeWidth="1.5" fill="none" />
+        <circle cx="8" cy="16" r="3" stroke="#fff" strokeWidth="1.5" fill="none" />
+        <path d="M10 9.5L18 17M10 14.5L18 7" stroke="#fff" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
+
+  // 4.2 Antigravity IDE
+  if (lower.includes('antigravity')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" className={className}>
+        <rect width="24" height="24" rx="5" fill="#4f46e5" />
+        <path d="M12 4L4 18h16L12 4z" stroke="#38bdf8" strokeWidth="1.5" fill="none" />
+        <circle cx="12" cy="13" r="2.5" fill="#38bdf8" />
+      </svg>
+    );
+  }
+
+  // 4.3 SubstationSynk
+  if (lower.includes('substation') || lower.includes('synk')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" className={className}>
+        <rect width="24" height="24" rx="5" fill="#059669" />
+        <path d="M7 12h10M12 7l5 5-5 5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+
   // 5. Visual Studio
   if (lower.includes('devenv') || lower.includes('visual studio')) {
     return (

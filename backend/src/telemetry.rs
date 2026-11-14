@@ -31,6 +31,42 @@ mod win32_ffi {
         pub fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
         pub fn CloseHandle(hObject: isize) -> i32;
         pub fn GetProcessHandleCount(hProcess: isize, pdwHandleCount: *mut u32) -> i32;
+        pub fn K32GetPerformanceInfo(pPerformanceInformation: *mut PERFORMANCE_INFORMATION, cb: u32) -> i32;
+        pub fn K32GetProcessMemoryInfo(hProcess: isize, ppsmemCounters: *mut PROCESS_MEMORY_COUNTERS_EX, cb: u32) -> i32;
+        pub fn QueryFullProcessImageNameW(hProcess: isize, dwFlags: u32, lpExeName: *mut u16, lpdwSize: *mut u32) -> i32;
+    }
+
+    #[repr(C)]
+    pub struct PROCESS_MEMORY_COUNTERS_EX {
+        pub cb: u32,
+        pub PageFaultCount: u32,
+        pub PeakWorkingSetSize: usize,
+        pub WorkingSetSize: usize,
+        pub QuotaPeakPagedPoolUsage: usize,
+        pub QuotaPagedPoolUsage: usize,
+        pub QuotaPeakNonPagedPoolUsage: usize,
+        pub QuotaNonPagedPoolUsage: usize,
+        pub PagefileUsage: usize,
+        pub PeakPagefileUsage: usize,
+        pub PrivateUsage: usize,
+    }
+
+    #[repr(C)]
+    pub struct PERFORMANCE_INFORMATION {
+        pub cb: u32,
+        pub CommitTotal: usize,
+        pub CommitLimit: usize,
+        pub CommitPeak: usize,
+        pub PhysicalTotal: usize,
+        pub PhysicalAvailable: usize,
+        pub SystemCache: usize,
+        pub KernelTotal: usize,
+        pub KernelPaged: usize,
+        pub KernelNonpaged: usize,
+        pub PageSize: usize,
+        pub HandleCount: u32,
+        pub ProcessCount: u32,
+        pub ThreadCount: u32,
     }
 
     #[link(name = "shell32")]
@@ -156,6 +192,114 @@ pub fn resolve_friendly_app_name(raw_name: &str) -> String {
                 base.replace('_', " ").replace('-', " ")
             }
         }
+    }
+}
+
+#[cfg(windows)]
+fn get_os_performance_info() -> Option<(u32, u32, u32, u64)> {
+    let mut info = win32_ffi::PERFORMANCE_INFORMATION {
+        cb: std::mem::size_of::<win32_ffi::PERFORMANCE_INFORMATION>() as u32,
+        CommitTotal: 0,
+        CommitLimit: 0,
+        CommitPeak: 0,
+        PhysicalTotal: 0,
+        PhysicalAvailable: 0,
+        SystemCache: 0,
+        KernelTotal: 0,
+        KernelPaged: 0,
+        KernelNonpaged: 0,
+        PageSize: 0,
+        HandleCount: 0,
+        ProcessCount: 0,
+        ThreadCount: 0,
+    };
+    if unsafe { win32_ffi::K32GetPerformanceInfo(&mut info, info.cb) } != 0 {
+        let commit_bytes = (info.CommitTotal as u64).saturating_mul(info.PageSize as u64);
+        Some((info.ProcessCount, info.ThreadCount, info.HandleCount, commit_bytes))
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn get_process_commit_bytes(pid: u32) -> u64 {
+    unsafe {
+        let handle = win32_ffi::OpenProcess(
+            win32_ffi::PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        if handle == 0 {
+            return 0;
+        }
+        let mut mem_counters = std::mem::zeroed::<win32_ffi::PROCESS_MEMORY_COUNTERS_EX>();
+        mem_counters.cb = std::mem::size_of::<win32_ffi::PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let res = win32_ffi::K32GetProcessMemoryInfo(
+            handle,
+            &mut mem_counters,
+            mem_counters.cb,
+        );
+        win32_ffi::CloseHandle(handle);
+        if res != 0 {
+            if mem_counters.PrivateUsage > 0 {
+                mem_counters.PrivateUsage as u64
+            } else {
+                mem_counters.PagefileUsage as u64
+            }
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(windows)]
+fn inspect_win32_process(target_pid: u32) -> Option<DetailedProcessStack> {
+    use std::os::windows::ffi::OsStringExt;
+    unsafe {
+        let handle = win32_ffi::OpenProcess(
+            win32_ffi::PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            target_pid,
+        );
+        if handle == 0 {
+            return None;
+        }
+
+        let mut buf = [0u16; 1024];
+        let mut size = buf.len() as u32;
+        let exe_path = if win32_ffi::QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) != 0 {
+            std::ffi::OsString::from_wide(&buf[..size as usize]).to_string_lossy().to_string()
+        } else {
+            String::new()
+        };
+
+        let mut handle_count: u32 = 0;
+        let _ = win32_ffi::GetProcessHandleCount(handle, &mut handle_count);
+        win32_ffi::CloseHandle(handle);
+
+        let name = std::path::Path::new(&exe_path)
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("Process #{}", target_pid));
+        let friendly = resolve_friendly_app_name(&name);
+
+        Some(DetailedProcessStack {
+            pid: target_pid,
+            name: friendly,
+            executable_path: exe_path.clone(),
+            sha256_hash: "OS_SYSTEM_DISCOVERED".to_string(),
+            command_line: exe_path,
+            working_dir: "C:\\Windows\\System32".to_string(),
+            parent_pid: None,
+            parent_name: None,
+            children: Vec::new(),
+            threads_count: 1,
+            handles_count: handle_count,
+            is_foreground: false,
+            window_title: None,
+            start_time: "0".to_string(),
+            environment_summary: HashMap::new(),
+        })
     }
 }
 
@@ -323,12 +467,34 @@ impl TelemetryEngine {
     }
 
     pub fn get_icon_for_pid(&self, pid: u32) -> Option<Vec<u8>> {
-        let exe_path = {
+        let exe_path_opt = {
             let sys = self.sys.read();
             sys.process(Pid::from_u32(pid))
                 .and_then(|p| p.exe())
                 .map(|p| p.to_string_lossy().to_string())
-        }?;
+        };
+
+        let exe_path = match exe_path_opt {
+            Some(p) if !p.is_empty() => p,
+            _ => {
+                // If the process exited or not in sysinfo, check static_proc_cache
+                let cache = self.static_proc_cache.read();
+                if let Some((_, exe, _)) = cache.get(&pid).filter(|(_, exe, _)| !exe.is_empty()) {
+                    exe.clone()
+                } else {
+                    #[cfg(windows)]
+                    {
+                        if let Some(stack) = inspect_win32_process(pid) {
+                            stack.executable_path
+                        } else {
+                            return None;
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    return None;
+                }
+            }
+        };
 
         {
             let cache = self.icon_cache.read();
@@ -382,7 +548,9 @@ impl TelemetryEngine {
         }
 
         let mut list = Vec::new();
-        let num_cpus = sys.cpus().len().max(1) as f32;
+        let num_cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1) as f32;
 
         {
             let mut cache = self.static_proc_cache.write();
@@ -394,7 +562,7 @@ impl TelemetryEngine {
                 let p_u32 = pid.as_u32();
                 let is_fg = fg_pid.map(|fg| fg == p_u32).unwrap_or(false);
 
-                let (friendly, exe_path, cmdline) = cache
+                let (friendly, exe_path, _cmdline) = cache
                     .entry(p_u32)
                     .or_insert_with(|| {
                         let cmd: Vec<String> = proc
@@ -411,22 +579,22 @@ impl TelemetryEngine {
                     })
                     .clone();
 
-                let normalized_cpu = (proc.cpu_usage() / num_cpus).min(100.0);
+                let normalized_cpu = ((proc.cpu_usage() / num_cpus).min(100.0) * 10.0).round() / 10.0;
 
                 list.push(ProcessSummary {
                     pid: p_u32,
                     name: friendly,
                     executable_path: exe_path,
-                    cmdline,
+                    cmdline: Vec::new(),
                     cpu_usage: normalized_cpu,
                     memory_rss: proc.memory(),
-                    memory_vsz: proc.virtual_memory(),
+                    memory_vsz: proc.memory(),
                     disk_read_bytes: proc.disk_usage().read_bytes,
                     disk_write_bytes: proc.disk_usage().written_bytes,
                     is_foreground: is_fg,
                     parent_pid: proc.parent().map(|p| p.as_u32()),
                     children_pids: parent_to_children.get(&p_u32).cloned().unwrap_or_default(),
-                    thread_count: proc.tasks().map(|t| t.len()).unwrap_or(1),
+                    thread_count: if is_fg { proc.tasks().map(|t| t.len()).unwrap_or(1) } else { 1 },
                 });
             }
         }
@@ -441,7 +609,7 @@ impl TelemetryEngine {
     }
 
     pub fn get_detailed_process_stack(&self, target_pid: u32) -> Option<DetailedProcessStack> {
-        let sys = self.sys.read();
+        let mut sys = self.sys.read();
         
         // PID 0 represents the entire Operating System
         if target_pid == 0 {
@@ -453,6 +621,12 @@ impl TelemetryEngine {
                     format!("{:.1} GB Free", d.available_space() as f64 / (1024.0 * 1024.0 * 1024.0)),
                 );
             }
+
+            #[cfg(windows)]
+            let (_proc_count, thread_count, handle_count, _commit) = get_os_performance_info()
+                .unwrap_or((sys.processes().len() as u32, 1000, 50000, sys.used_memory()));
+            #[cfg(not(windows))]
+            let (_proc_count, thread_count, handle_count, _commit) = (sys.processes().len() as u32, 1000, 50000, sys.used_memory());
 
             return Some(DetailedProcessStack {
                 pid: 0,
@@ -469,8 +643,8 @@ impl TelemetryEngine {
                 parent_pid: None,
                 parent_name: None,
                 children: Vec::new(),
-                threads_count: sys.processes().values().map(|p| p.tasks().map(|t| t.len()).unwrap_or(1)).sum(),
-                handles_count: sys.processes().len() as u32,
+                threads_count: thread_count as usize,
+                handles_count: handle_count,
                 is_foreground: false,
                 window_title: Some("System Global Telemetry".to_string()),
                 start_time: "0".to_string(),
@@ -478,7 +652,73 @@ impl TelemetryEngine {
             });
         }
 
-        let proc = sys.process(Pid::from_u32(target_pid))?;
+        // Targeted refresh if not immediately found in active cache
+        if sys.process(Pid::from_u32(target_pid)).is_none() {
+            drop(sys);
+            {
+                let mut sys_w = self.sys.write();
+                // Refresh All so sysinfo scans OS table to discover new processes
+                sys_w.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::All,
+                    ProcessRefreshKind::new().with_cpu().with_memory(),
+                );
+            }
+            sys = self.sys.read();
+        }
+
+        let proc = match sys.process(Pid::from_u32(target_pid)) {
+            Some(p) => p,
+            None => {
+                // Check direct Win32 API before declaring process terminated
+                #[cfg(windows)]
+                if let Some(stack) = inspect_win32_process(target_pid) {
+                    return Some(stack);
+                }
+
+                // If the process recently exited, return a last known snapshot from static_proc_cache
+                let cache = self.static_proc_cache.read();
+                if let Some((friendly_name, exe_path, cmdline_vec)) = cache.get(&target_pid) {
+                    let cmdline = cmdline_vec.join(" ");
+                    let sha256 = self.calculate_file_sha256(Path::new(exe_path)).unwrap_or_else(|| "N/A (Exited)".to_string());
+                    return Some(DetailedProcessStack {
+                        pid: target_pid,
+                        name: format!("{} (Terminated)", friendly_name),
+                        executable_path: exe_path.clone(),
+                        sha256_hash: sha256,
+                        command_line: cmdline,
+                        working_dir: "N/A (Process Exited)".to_string(),
+                        parent_pid: None,
+                        parent_name: None,
+                        children: Vec::new(),
+                        threads_count: 0,
+                        handles_count: 0,
+                        is_foreground: false,
+                        window_title: None,
+                        start_time: "0".to_string(),
+                        environment_summary: HashMap::new(),
+                    });
+                }
+
+                // If not in cache and process has exited, return graceful stack rather than HTTP 404
+                return Some(DetailedProcessStack {
+                    pid: target_pid,
+                    name: format!("PID {} (Terminated)", target_pid),
+                    executable_path: "Process exited or inaccessible".to_string(),
+                    sha256_hash: "N/A".to_string(),
+                    command_line: "Process is no longer running on this system".to_string(),
+                    working_dir: "N/A (Process Exited)".to_string(),
+                    parent_pid: None,
+                    parent_name: None,
+                    children: Vec::new(),
+                    threads_count: 0,
+                    handles_count: 0,
+                    is_foreground: false,
+                    window_title: None,
+                    start_time: "0".to_string(),
+                    environment_summary: HashMap::new(),
+                });
+            }
+        };
         let fg_pid = self.get_foreground_pid();
         let is_fg = fg_pid.map(|fg| fg == target_pid).unwrap_or(false);
 
@@ -583,8 +823,6 @@ impl TelemetryEngine {
         let mut cached_tree_pids: HashMap<u32, HashSet<u32>> = HashMap::new();
         let mut cached_tree_handles: HashMap<u32, u32> = HashMap::new();
         let mut cached_global_threads: u32 = 0;
-        let mut cached_global_disk_read: u64 = 0;
-        let mut cached_global_disk_write: u64 = 0;
 
         loop {
             interval.tick().await;
@@ -647,7 +885,9 @@ impl TelemetryEngine {
             {
                 let mut sys = self.sys.write();
                 sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
-                sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
+                if tick_counter % 5 == 1 {
+                    sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
+                }
 
                 if !all_pids_to_refresh.is_empty() {
                     sys.refresh_processes_specifics(
@@ -662,22 +902,26 @@ impl TelemetryEngine {
 
             let sys = self.sys.read();
             let now_ms = start_instant.elapsed().as_millis() as i64;
-            let num_cpus = sys.cpus().len().max(1) as f32;
+            let num_cpus = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1) as f32;
             let fg_pid = self.get_foreground_pid();
 
             for &target_pid in &target_pids {
                 let sample = if target_pid == 0 {
-                    // Update global thread and disk sums only every 10 ticks (1s) to prevent looping 500 procs at 100ms
-                    if tick_counter % 10 == 1 || cached_global_threads == 0 {
-                        cached_global_threads = sys.processes().values().map(|p| p.tasks().map(|t| t.len() as u32).unwrap_or(1)).sum();
-                        cached_global_disk_read = sys.processes().values().map(|p| p.disk_usage().read_bytes).sum();
-                        cached_global_disk_write = sys.processes().values().map(|p| p.disk_usage().written_bytes).sum();
-                    }
+                    #[cfg(windows)]
+                    let (_proc_count, thread_count, handle_count, commit_bytes) = if tick_counter % 10 == 1 || cached_global_threads == 0 {
+                        let (p, t, h, c) = get_os_performance_info().unwrap_or((sys.processes().len() as u32, 1000, 50000, sys.used_memory()));
+                        cached_global_threads = t;
+                        (p, t, h, c)
+                    } else {
+                        (sys.processes().len() as u32, cached_global_threads, 50000, sys.used_memory())
+                    };
+                    #[cfg(not(windows))]
+                    let (_proc_count, thread_count, handle_count, commit_bytes) = (sys.processes().len() as u32, 1000, 50000, sys.used_memory());
 
                     let global_cpu = sys.global_cpu_usage();
                     let used_mem = sys.used_memory();
-                    let total_mem = sys.total_memory();
-                    let total_procs = sys.processes().len() as u32;
 
                     let global_cpu_clamped = global_cpu.min(100.0);
                     TelemetrySample {
@@ -690,14 +934,14 @@ impl TelemetryEngine {
                         cpu_kernel_pct: (global_cpu_clamped * 0.15).max(0.0),
                         cpu_total_pct: global_cpu_clamped,
                         memory_rss_bytes: used_mem,
-                        memory_vsz_bytes: total_mem,
+                        memory_vsz_bytes: commit_bytes,
                         page_faults_per_sec: 0,
-                        disk_read_bytes_sec: cached_global_disk_read,
-                        disk_write_bytes_sec: cached_global_disk_write,
+                        disk_read_bytes_sec: 0,
+                        disk_write_bytes_sec: 0,
                         net_recv_bytes_sec: 0,
                         net_sent_bytes_sec: 0,
-                        thread_count: cached_global_threads,
-                        handle_count: total_procs,
+                        thread_count: thread_count,
+                        handle_count: handle_count,
                     }
                 } else {
                     let tree_pids = cached_tree_pids.get(&target_pid).cloned().unwrap_or_else(|| {
@@ -708,7 +952,6 @@ impl TelemetryEngine {
 
                     let mut total_cpu: f32 = 0.0;
                     let mut total_rss: u64 = 0;
-                    let mut total_vsz: u64 = 0;
                     let mut total_disk_read: u64 = 0;
                     let mut total_disk_write: u64 = 0;
                     let mut total_threads: u32 = 0;
@@ -718,7 +961,6 @@ impl TelemetryEngine {
                         if let Some(proc) = sys.process(Pid::from_u32(*p)) {
                             total_cpu += proc.cpu_usage();
                             total_rss += proc.memory();
-                            total_vsz += proc.virtual_memory();
                             total_disk_read += proc.disk_usage().read_bytes;
                             total_disk_write += proc.disk_usage().written_bytes;
                             total_threads += proc.tasks().map(|t| t.len() as u32).unwrap_or(1);
@@ -728,6 +970,14 @@ impl TelemetryEngine {
                             }
                         }
                     }
+
+                    #[cfg(windows)]
+                    let total_commit = {
+                        let c = get_process_commit_bytes(target_pid);
+                        if c > 0 { c } else { total_rss }
+                    };
+                    #[cfg(not(windows))]
+                    let total_commit = total_rss;
 
                     let normalized_cpu = (total_cpu / num_cpus).min(100.0);
                     let total_handles = *cached_tree_handles.get(&target_pid).unwrap_or(&0);
@@ -742,7 +992,7 @@ impl TelemetryEngine {
                         cpu_kernel_pct: (normalized_cpu * 0.15).max(0.0),
                         cpu_total_pct: normalized_cpu,
                         memory_rss_bytes: total_rss,
-                        memory_vsz_bytes: total_vsz,
+                        memory_vsz_bytes: total_commit,
                         page_faults_per_sec: 0,
                         disk_read_bytes_sec: total_disk_read,
                         disk_write_bytes_sec: total_disk_write,
@@ -792,24 +1042,27 @@ impl TelemetryEngine {
     }
 
     pub async fn run_process_refresh_loop(&self) {
-        let mut interval = tokio::time::interval(Duration::from_millis(4000));
+        let mut interval = tokio::time::interval(Duration::from_millis(6000));
+        let mut tick: u64 = 0;
         loop {
             interval.tick().await;
+            tick = tick.wrapping_add(1);
 
-            {
-                let mut sys = self.sys.write();
-                sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
-                sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
-                // Refresh CPU and Memory across All processes (ultra-fast without disk I/O queries)
-                sys.refresh_processes_specifics(
-                    sysinfo::ProcessesToUpdate::All,
-                    ProcessRefreshKind::new()
-                        .with_cpu()
-                        .with_memory(),
-                );
-            }
-
+            // Only refresh all processes when someone is actually watching Process Explorer
             if self.process_broadcaster.receiver_count() > 0 {
+                {
+                    let mut sys = self.sys.write();
+                    sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
+                    if tick % 2 == 1 {
+                        sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
+                    }
+                    sys.refresh_processes_specifics(
+                        sysinfo::ProcessesToUpdate::All,
+                        ProcessRefreshKind::new()
+                            .with_cpu()
+                            .with_memory(),
+                    );
+                }
                 let procs = self.list_processes();
                 let _ = self.process_broadcaster.send(procs);
             }

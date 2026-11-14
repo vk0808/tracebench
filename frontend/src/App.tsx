@@ -333,7 +333,7 @@ export const App: React.FC = () => {
         <nav className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900/90 p-1 rounded-xl border border-slate-200 dark:border-slate-800/80 text-xs font-semibold">
           <button
             onClick={() => setActiveTab('telemetry')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
               activeTab === 'telemetry'
                 ? 'bg-blue-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -345,7 +345,7 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('explorer')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
               activeTab === 'explorer' || activeTab === 'process_details'
                 ? 'bg-blue-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -360,7 +360,7 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('compare')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
               activeTab === 'compare'
                 ? 'bg-blue-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -372,7 +372,7 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('history')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
               activeTab === 'history'
                 ? 'bg-blue-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -387,7 +387,7 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('about')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
               activeTab === 'about'
                 ? 'bg-blue-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'

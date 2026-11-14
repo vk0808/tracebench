@@ -553,7 +553,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
               borderWidth: 2,
             },
             {
-              label: selectedPid === 0 ? 'Total Physical RAM (MB)' : 'Virtual Size / Commit (MB)',
+              label: selectedPid === 0 ? 'Total OS Commit (MB)' : 'Private Commit (MB)',
               data: visibleSamples.map((s) => Number((s.memory_vsz_bytes / (1024 * 1024)).toFixed(1))),
               borderColor: colors.memVsz,
               fill: false,
