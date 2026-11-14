@@ -197,20 +197,37 @@ export const App: React.FC = () => {
     // 4. Load past benchmark sessions
     refreshSessions();
 
-    // 5. Connect 100ms WebSocket stream & attach exact wall_clock_ms
+    // 5. Connect 100ms WebSocket stream with smooth non-blocking batching
+    let pendingSamples: TelemetrySample[] = [];
+    let flushTimer: any = null;
+
+    const flushBatch = () => {
+      flushTimer = null;
+      if (pendingSamples.length === 0) return;
+      const batch = pendingSamples;
+      pendingSamples = [];
+
+      setSamplesByPid((prev) => {
+        const next = { ...prev };
+        for (const s of batch) {
+          const list = next[s.pid] || [];
+          const updated = [...list, s];
+          next[s.pid] = updated.length > 3600 ? updated.slice(updated.length - 3600) : updated;
+        }
+        return next;
+      });
+    };
+
     const unsubscribe = subscribeWebSocket(
       (sample) => {
         const enrichedSample: TelemetrySample = {
           ...sample,
           wall_clock_ms: Date.now(),
         };
-        setSamplesByPid((prev) => {
-          const pid = enrichedSample.pid;
-          const currentList = prev[pid] || [];
-          const nextList = [...currentList, enrichedSample];
-          const trimmed = nextList.length > 3600 ? nextList.slice(nextList.length - 3600) : nextList;
-          return { ...prev, [pid]: trimmed };
-        });
+        pendingSamples.push(enrichedSample);
+        if (!flushTimer) {
+          flushTimer = setTimeout(flushBatch, 50);
+        }
       },
       (updatedProcesses) => {
         setProcesses(updatedProcesses);
@@ -220,7 +237,16 @@ export const App: React.FC = () => {
       }
     );
 
+    const handleVisibilityChange = () => {
+      if (!document.hidden && pendingSamples.length > 0) {
+        flushBatch();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
+      if (flushTimer) clearTimeout(flushTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubscribe();
     };
   }, []);

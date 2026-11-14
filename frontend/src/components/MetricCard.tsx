@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState, useMemo } from 'react';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -69,18 +69,40 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
   heightClass = 'h-[320px]',
 }) => {
   const chartRef = useRef<ChartJS<'line'> | null>(null);
+  const [zoomFactor, setZoomFactor] = useState<number>(1.0);
 
   const handleZoomIn = () => {
-    if (chartRef.current) chartRef.current.zoom(1.25);
+    setZoomFactor((prev) => Math.min(Number((prev * 1.5).toFixed(2)), 8.0));
   };
 
   const handleZoomOut = () => {
-    if (chartRef.current) chartRef.current.zoom(0.8);
+    setZoomFactor((prev) => Math.max(Number((prev / 1.5).toFixed(2)), 1.0));
   };
 
   const handleResetZoom = () => {
-    if (chartRef.current) chartRef.current.resetZoom();
+    setZoomFactor(1.0);
+    if (chartRef.current) {
+      try {
+        chartRef.current.resetZoom();
+      } catch (_) {}
+    }
   };
+
+  // Slice displayed points smoothly based on zoom factor
+  const displayedLabels = useMemo(() => {
+    if (zoomFactor <= 1.0 || labels.length <= 4) return labels;
+    const sliceCount = Math.max(4, Math.round(labels.length / zoomFactor));
+    return labels.slice(-sliceCount);
+  }, [labels, zoomFactor]);
+
+  const displayedDatasets = useMemo(() => {
+    if (zoomFactor <= 1.0 || labels.length <= 4) return datasets;
+    const sliceCount = Math.max(4, Math.round(labels.length / zoomFactor));
+    return datasets.map((d) => ({
+      ...d,
+      data: d.data.slice(-sliceCount),
+    }));
+  }, [datasets, zoomFactor, labels.length]);
 
   // High contrast grid and typography
   const gridColor = isDarkTheme ? 'rgba(148, 163, 184, 0.12)' : 'rgba(100, 116, 139, 0.18)';
@@ -237,24 +259,31 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
 
         {/* Chart Actions */}
         <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800">
+          {zoomFactor > 1.0 && (
+            <span className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-800">
+              {zoomFactor}x
+            </span>
+          )}
           <button
             onClick={handleZoomIn}
-            title="Zoom In (or scroll wheel up)"
-            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition"
+            title="Zoom In (Expand Resolution)"
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition cursor-pointer"
           >
             <ZoomIn size={14} />
           </button>
           <button
             onClick={handleZoomOut}
-            title="Zoom Out (or scroll wheel down)"
-            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition"
+            disabled={zoomFactor <= 1.0}
+            title="Zoom Out"
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition disabled:opacity-30 cursor-pointer"
           >
             <ZoomOut size={14} />
           </button>
           <button
             onClick={handleResetZoom}
-            title="Reset Zoom / Pan"
-            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition"
+            disabled={zoomFactor <= 1.0}
+            title="Reset Zoom (1.0x)"
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition disabled:opacity-30 cursor-pointer"
           >
             <RotateCcw size={14} />
           </button>
@@ -262,7 +291,7 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
             <button
               onClick={onToggleMaximize}
               title={isMaximized ? 'Restore View' : 'Maximize Card'}
-              className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition ml-0.5 border-l border-slate-200 dark:border-slate-800 pl-1.5"
+              className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition ml-0.5 border-l border-slate-200 dark:border-slate-800 pl-1.5 cursor-pointer"
             >
               {isMaximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
@@ -275,8 +304,8 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
         <Line
           ref={chartRef}
           data={{
-            labels,
-            datasets: datasets.map((d) => ({
+            labels: displayedLabels,
+            datasets: displayedDatasets.map((d) => ({
               ...d,
               tension: 0.2,
               pointRadius: 0,

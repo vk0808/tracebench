@@ -91,7 +91,18 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
   const [showAddModal, setShowAddModal] = useState(false);
   const [addSearchTerm, setAddSearchTerm] = useState('');
   const [windowPoints, setWindowPoints] = useState<number>(40); // Smooth fixed rolling window of 40 samples
+  const [isLiveTail, setIsLiveTail] = useState<boolean>(true);
+  const [sliderOffsetIndex, setSliderOffsetIndex] = useState<number>(0);
   const [colorPickerPid, setColorPickerPid] = useState<number | null>(null);
+
+  // Close color picker on outside click
+  useEffect(() => {
+    const handleClickOutside = () => setColorPickerPid(null);
+    if (colorPickerPid !== null) {
+      window.addEventListener('click', handleClickOutside);
+      return () => window.removeEventListener('click', handleClickOutside);
+    }
+  }, [colorPickerPid]);
 
   // Historical Comparison State
   const [sessions, setSessions] = useState<BenchmarkSession[]>([]);
@@ -169,9 +180,10 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
     syncMonitoredTargets(next);
   };
 
-  const handleUpdateAppColor = (pid: number, color: string, fill: string) => {
+  const handleUpdateAppColor = (pid: number, color: string, fill?: string) => {
+    const fillColor = fill || `${color}14`;
     const next = comparedApps.map((a) =>
-      a.pid === pid ? { ...a, color, fillColor: fill } : a
+      a.pid === pid ? { ...a, color, fillColor } : a
     );
     setComparedApps(next);
     syncMonitoredTargets(next);
@@ -216,7 +228,19 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
     });
   }, [comparedApps, samplesByPid]);
 
-  // Smooth, non-jumping rolling time series alignment
+  // Maximum scrollable offset across all compared apps
+  const maxRefSamplesLen = useMemo(() => {
+    let max = 0;
+    for (const app of comparedApps) {
+      const len = (samplesByPid[app.pid] || []).length;
+      if (len > max) max = len;
+    }
+    return max;
+  }, [comparedApps, samplesByPid]);
+
+  const maxSliderOffset = Math.max(0, maxRefSamplesLen - windowPoints);
+
+  // Smooth, non-jumping rolling time series alignment with scrollable historical window
   const { labels, streamDataByPid } = useMemo(() => {
     // Determine the reference sample stream (the one with the most samples)
     let refSamples: TelemetrySample[] = [];
@@ -227,8 +251,14 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
       }
     }
 
-    // Take the last `windowPoints` samples smoothly
-    const visibleRef = refSamples.slice(-windowPoints);
+    // Take either live tail or past slice smoothly
+    let visibleRef: TelemetrySample[] = [];
+    if (isLiveTail || refSamples.length <= windowPoints) {
+      visibleRef = refSamples.slice(-windowPoints);
+    } else {
+      const safeOffset = Math.max(0, Math.min(sliderOffsetIndex, Math.max(0, refSamples.length - windowPoints)));
+      visibleRef = refSamples.slice(safeOffset, safeOffset + windowPoints);
+    }
 
     // Format smooth wall-clock labels from the reference stream
     const smoothLabels = visibleRef.map((s, idx) => {
@@ -258,7 +288,13 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
 
     for (const app of comparedApps) {
       const allAppSamples = samplesByPid[app.pid] || [];
-      const appSamples = allAppSamples.slice(-windowPoints);
+      let appSamples: TelemetrySample[] = [];
+      if (isLiveTail || allAppSamples.length <= windowPoints) {
+        appSamples = allAppSamples.slice(-windowPoints);
+      } else {
+        const safeOffset = Math.max(0, Math.min(sliderOffsetIndex, Math.max(0, allAppSamples.length - windowPoints)));
+        appSamples = allAppSamples.slice(safeOffset, safeOffset + windowPoints);
+      }
       
       const appLabels = appSamples.map((s) => {
         const wallTime = s.wall_clock_ms || Date.now();
@@ -300,7 +336,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
     }
 
     return { labels: smoothLabels, streamDataByPid: dataMap };
-  }, [comparedApps, samplesByPid, windowPoints]);
+  }, [comparedApps, samplesByPid, windowPoints, isLiveTail, sliderOffsetIndex]);
 
   // Historical runs loader
   useEffect(() => {
@@ -442,46 +478,60 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
                   key={app.pid}
                   className="bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800/80 rounded-xl p-3 flex items-center justify-between gap-2 shadow-2xs relative"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                      <AppIcon name={app.name} pid={app.pid} size={18} />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1.5">
-                        <div className="relative">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setColorPickerPid(colorPickerPid === app.pid ? null : app.pid);
-                            }}
-                            className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/20 shadow-xs hover:scale-125 transition cursor-pointer block"
-                            style={{ backgroundColor: app.color }}
-                            title="Click to change application trace color"
-                          />
-                          {colorPickerPid === app.pid && (
-                            <div
-                              onClick={(e) => e.stopPropagation()}
-                              className="absolute top-full left-0 mt-2 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 grid grid-cols-4 gap-1.5 w-36 animate-in fade-in"
-                            >
-                              {PALETTE.map((pal) => (
-                                <button
-                                  key={pal.color}
-                                  type="button"
-                                  onClick={() => handleUpdateAppColor(app.pid, pal.color, pal.fill)}
-                                  className={`w-6 h-6 rounded-lg transition hover:scale-110 cursor-pointer flex items-center justify-center ${
-                                    app.color === pal.color
-                                      ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-slate-900'
-                                      : ''
-                                  }`}
-                                  style={{ backgroundColor: pal.color }}
-                                  title={pal.name}
-                                />
-                              ))}
-                            </div>
-                          )}
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    {/* App Icon with Embedded Clickable Color Swatch */}
+                    <div className="relative shrink-0">
+                      <div className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center">
+                        <AppIcon name={app.name} pid={app.pid} size={18} />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setColorPickerPid(colorPickerPid === app.pid ? null : app.pid);
+                        }}
+                        className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-white dark:border-slate-900 shadow-sm hover:scale-125 transition cursor-pointer"
+                        style={{ backgroundColor: app.color }}
+                        title="Click to change application trace color"
+                      />
+                      {colorPickerPid === app.pid && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute top-full left-0 mt-2 p-2.5 bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl z-50 w-48 animate-in fade-in zoom-in-95"
+                        >
+                          <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5 font-mono">Trace Color</div>
+                          <div className="grid grid-cols-4 gap-1.5 mb-2">
+                            {PALETTE.map((pal) => (
+                              <button
+                                key={pal.color}
+                                type="button"
+                                onClick={() => handleUpdateAppColor(app.pid, pal.color, pal.fill)}
+                                className={`w-6 h-6 rounded-lg transition hover:scale-110 cursor-pointer flex items-center justify-center ${
+                                  app.color === pal.color
+                                    ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-slate-900'
+                                    : ''
+                                }`}
+                                style={{ backgroundColor: pal.color }}
+                                title={pal.name}
+                              />
+                            ))}
+                          </div>
+                          <label className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300 pt-1.5 border-t border-slate-100 dark:border-slate-800 cursor-pointer">
+                            <span>Custom:</span>
+                            <input
+                              type="color"
+                              value={app.color}
+                              onChange={(e) => handleUpdateAppColor(app.pid, e.target.value)}
+                              className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                            />
+                          </label>
                         </div>
-                        <span className="truncate">{app.name}</span>
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {app.name}
                       </div>
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2 mt-0.5">
                         <span>PID {app.pid}</span>
@@ -511,11 +561,11 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
             </div>
           </div>
 
-          {/* Time Window Presets Bar */}
-          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+          {/* Time Window Presets & Historical Timeline Scrubber Bar */}
+          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
+            <div className="flex items-center gap-2 shrink-0">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Rolling Buffer:
+                Buffer:
               </span>
               <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl text-xs font-semibold">
                 {[
@@ -526,9 +576,12 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
                 ].map((preset) => (
                   <button
                     key={preset.label}
-                    onClick={() => setWindowPoints(preset.pts)}
+                    onClick={() => {
+                      setWindowPoints(preset.pts);
+                      setIsLiveTail(true);
+                    }}
                     className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                      windowPoints === preset.pts
+                      windowPoints === preset.pts && isLiveTail
                         ? 'bg-blue-600 text-white shadow-2xs'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
@@ -539,9 +592,46 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 text-xs font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 px-3 py-1 rounded-xl">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>SMOOTH OSCILLOSCOPE STREAMING</span>
+            {/* Interactive Timeline Scrubber (Scroll to Past) */}
+            <div className="flex-1 w-full flex items-center gap-3 px-2">
+              <span className="text-xs font-mono text-slate-400 shrink-0">
+                {isLiveTail ? 'Live (Latest)' : `-${Math.max(0, Math.round((maxSliderOffset - sliderOffsetIndex) / 10))}s ago`}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={maxSliderOffset}
+                value={isLiveTail ? maxSliderOffset : sliderOffsetIndex}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setSliderOffsetIndex(val);
+                  if (val >= maxSliderOffset) {
+                    setIsLiveTail(true);
+                  } else {
+                    setIsLiveTail(false);
+                  }
+                }}
+                disabled={maxSliderOffset === 0}
+                className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-blue-600 disabled:opacity-40"
+              />
+              <span className="text-xs font-mono text-slate-400 shrink-0">
+                {Math.round(maxRefSamplesLen / 10)}s Trace
+              </span>
+            </div>
+
+            {/* Live Tail Toggle Button */}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => setIsLiveTail(true)}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold font-mono border transition cursor-pointer ${
+                  isLiveTail
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800/80 shadow-xs'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <span className={`h-2 w-2 rounded-full ${isLiveTail ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                {isLiveTail ? 'LIVE STREAMING' : 'PAUSED (Click for Live)'}
+              </button>
             </div>
           </div>
 

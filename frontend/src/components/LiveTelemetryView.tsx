@@ -63,22 +63,17 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
     localStorage.setItem('tb_window_preset', windowPreset);
   }, [windowPreset]);
 
-  const windowDurationMs = useMemo(() => {
+  const pointsNeeded = useMemo(() => {
     switch (windowPreset) {
-      case '10s':
-        return 10 * 1000;
-      case '30s':
-        return 30 * 1000;
-      case '1m':
-        return 60 * 1000;
-      case '5m':
-        return 300 * 1000;
-      case 'all':
-        return Infinity;
+      case '10s': return 100;
+      case '30s': return 300;
+      case '1m': return 600;
+      case '5m': return 3000;
+      case 'all': return Infinity;
     }
   }, [windowPreset]);
 
-  const [sliderOffsetSec, setSliderOffsetSec] = useState<number>(0);
+  const [sliderOffsetIndex, setSliderOffsetIndex] = useState<number>(0);
   const [isLiveTail, setIsLiveTail] = useState<boolean>(true);
   const [hoveredTimeIndex, setHoveredTimeIndex] = useState<number | null>(null);
   const [maximizedCard, setMaximizedCard] = useState<string | null>(null);
@@ -93,6 +88,11 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
     setIsLiveTail(true);
   }, [selectedPid]);
 
+  const maxSliderOffset = useMemo(() => {
+    if (samples.length === 0 || pointsNeeded === Infinity) return 0;
+    return Math.max(0, samples.length - pointsNeeded);
+  }, [samples.length, pointsNeeded]);
+
   const currentTargetName = useMemo(() => {
     if (activeSession) return activeSession.app_name;
     if (selectedPid === 0) return 'Entire System (Operating System)';
@@ -102,30 +102,23 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
 
   const visibleSamples = useMemo(() => {
     if (samples.length === 0) return [];
-    if (windowPreset === 'all') {
+    if (pointsNeeded === Infinity) {
       return samples;
     }
 
-    const latestSample = samples[samples.length - 1];
-    const latestWallTime = latestSample.wall_clock_ms || Date.now();
-
     if (isLiveTail) {
-      const startTime = latestWallTime - windowDurationMs;
-      return samples.filter((s) => {
-        const t = s.wall_clock_ms || (latestWallTime - (latestSample.timestamp_ms - s.timestamp_ms));
-        return t >= startTime;
-      });
+      return samples.slice(-pointsNeeded);
     } else {
-      const startMs = sliderOffsetSec * 1000;
-      const endMs = startMs + (windowDurationMs === Infinity ? 60000 : windowDurationMs);
-      return samples.filter((s) => s.timestamp_ms >= startMs && s.timestamp_ms <= endMs);
+      const safeOffset = Math.max(0, Math.min(sliderOffsetIndex, maxSliderOffset));
+      return samples.slice(safeOffset, safeOffset + pointsNeeded);
     }
-  }, [samples, windowPreset, windowDurationMs, sliderOffsetSec, isLiveTail]);
+  }, [samples, pointsNeeded, isLiveTail, sliderOffsetIndex, maxSliderOffset]);
 
   // Exact Wall-Clock Time of Day formatting (e.g. 14:26:15)
   const labels = useMemo(() => {
-    return visibleSamples.map((s) => {
-      const wallTime = s.wall_clock_ms || Date.now() - (visibleSamples[visibleSamples.length - 1].timestamp_ms - s.timestamp_ms);
+    return visibleSamples.map((s, idx) => {
+      // Wall time from sample or monotonic extrapolation
+      const wallTime = s.wall_clock_ms || (Date.now() - (visibleSamples[visibleSamples.length - 1].timestamp_ms - s.timestamp_ms));
       const d = new Date(wallTime);
       const h = d.getHours().toString().padStart(2, '0');
       const m = d.getMinutes().toString().padStart(2, '0');
@@ -191,9 +184,9 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   };
 
   const currentWindowSec = useMemo(() => {
-    if (windowPreset === 'all') return maxDurationSec;
-    return windowDurationMs / 1000;
-  }, [windowPreset, windowDurationMs, maxDurationSec]);
+    if (windowPreset === 'all' || pointsNeeded === Infinity) return maxDurationSec;
+    return pointsNeeded / 10;
+  }, [windowPreset, pointsNeeded, maxDurationSec]);
 
   const handleSetPreset = (preset: '10s' | '30s' | '1m' | '5m' | 'all') => {
     setWindowPreset(preset);
@@ -463,21 +456,27 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
         {/* Time Window Slider */}
         <div className="flex-1 w-full flex items-center gap-3 px-2">
           <span className="text-xs font-mono text-slate-400 shrink-0">
-            {isLiveTail ? `${Math.max(0, maxDurationSec - currentWindowSec)}s` : `${sliderOffsetSec}s`}
+            {isLiveTail ? 'Live (Latest)' : `-${Math.max(0, Math.round((maxSliderOffset - sliderOffsetIndex) / 10))}s ago`}
           </span>
           <input
             type="range"
             min={0}
-            max={Math.max(0, maxDurationSec - currentWindowSec)}
-            value={isLiveTail ? Math.max(0, maxDurationSec - currentWindowSec) : sliderOffsetSec}
+            max={maxSliderOffset}
+            value={isLiveTail ? maxSliderOffset : sliderOffsetIndex}
             onChange={(e) => {
-              setSliderOffsetSec(Number(e.target.value));
-              setIsLiveTail(false);
+              const val = Number(e.target.value);
+              setSliderOffsetIndex(val);
+              if (val >= maxSliderOffset) {
+                setIsLiveTail(true);
+              } else {
+                setIsLiveTail(false);
+              }
             }}
-            className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-blue-600"
+            disabled={maxSliderOffset === 0}
+            className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-blue-600 disabled:opacity-40"
           />
           <span className="text-xs font-mono text-slate-400 shrink-0">
-            {maxDurationSec}s
+            {Math.round(samples.length / 10)}s Buffer
           </span>
         </div>
 
