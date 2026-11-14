@@ -63,6 +63,8 @@ impl Database {
                  disk_write_bytes_sec INTEGER NOT NULL,
                  net_recv_bytes_sec INTEGER NOT NULL,
                  net_sent_bytes_sec INTEGER NOT NULL,
+                 gpu_util_pct REAL DEFAULT 0,
+                 gpu_mem_bytes INTEGER DEFAULT 0,
                  thread_count INTEGER NOT NULL,
                  handle_count INTEGER NOT NULL
              );
@@ -78,6 +80,10 @@ impl Database {
                  details TEXT
              );",
         )?;
+
+        // Graceful column migrations for existing databases
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN gpu_util_pct REAL DEFAULT 0;", []);
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN gpu_mem_bytes INTEGER DEFAULT 0;", []);
 
         Ok(Database {
             conn: Arc::new(Mutex::new(conn)),
@@ -206,8 +212,9 @@ impl Database {
                     memory_rss_bytes, memory_vsz_bytes, page_faults_per_sec,
                     disk_read_bytes_sec, disk_write_bytes_sec,
                     net_recv_bytes_sec, net_sent_bytes_sec,
+                    gpu_util_pct, gpu_mem_bytes,
                     thread_count, handle_count
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             )?;
 
             for s in samples {
@@ -226,6 +233,8 @@ impl Database {
                     s.disk_write_bytes_sec,
                     s.net_recv_bytes_sec,
                     s.net_sent_bytes_sec,
+                    s.gpu_util_pct,
+                    s.gpu_mem_bytes,
                     s.thread_count,
                     s.handle_count
                 ])?;
@@ -362,6 +371,7 @@ impl Database {
             memory_rss_bytes, memory_vsz_bytes, page_faults_per_sec,
             disk_read_bytes_sec, disk_write_bytes_sec,
             net_recv_bytes_sec, net_sent_bytes_sec,
+            COALESCE(gpu_util_pct, 0.0), COALESCE(gpu_mem_bytes, 0),
             thread_count, handle_count
          FROM telemetry_samples
          WHERE session_id = ?1
@@ -387,8 +397,10 @@ impl Database {
                 disk_write_bytes_sec: row.get(12)?,
                 net_recv_bytes_sec: row.get(13)?,
                 net_sent_bytes_sec: row.get(14)?,
-                thread_count: row.get(15)?,
-                handle_count: row.get(16)?,
+                gpu_util_pct: row.get(15)?,
+                gpu_mem_bytes: row.get(16)?,
+                thread_count: row.get(17)?,
+                handle_count: row.get(18)?,
             })
         })?;
 

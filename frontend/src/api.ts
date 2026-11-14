@@ -1,4 +1,13 @@
-import { BenchmarkSession, ComparisonResult, DetailedProcessStack, ProcessInfo, TelemetrySample } from './types';
+import {
+  BenchmarkSession,
+  ComparisonResult,
+  DetailedProcessStack,
+  DumpFileInfo,
+  HardwareSystemInfo,
+  ProcessDumpResult,
+  ProcessInfo,
+  TelemetrySample,
+} from './types';
 
 const isDev = typeof window !== 'undefined' && window.location.port === '5173';
 const API_BASE = isDev
@@ -222,4 +231,31 @@ export function subscribeWebSocket(
     shouldReconnect = false;
     ws?.close();
   };
+}
+
+export async function captureProcessDump(pid: number): Promise<ProcessDumpResult> {
+  const res = await fetch(`${API_BASE}/api/process/${pid}/dump`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(err || `Failed to capture dump for PID ${pid}`);
+  }
+  return await res.json();
+}
+
+export async function fetchDumps(): Promise<{ dumps: DumpFileInfo[] }> {
+  const res = await fetch(`${API_BASE}/api/dumps`);
+  if (!res.ok) throw new Error('Failed to list dumps');
+  return await res.json();
+}
+
+export function getDumpDownloadUrl(filename: string): string {
+  return `${API_BASE}/api/dumps/${encodeURIComponent(filename)}/download`;
+}
+
+export async function fetchHardwareInfo(): Promise<HardwareSystemInfo> {
+  const res = await fetch(`${API_BASE}/api/system/hardware`);
+  if (!res.ok) throw new Error('Failed to fetch hardware information');
+  return await res.json();
 }

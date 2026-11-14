@@ -34,6 +34,10 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         .route("/api/sessions/:id/metadata", put(update_session_metadata))
         .route("/api/sessions/:id/annotations", post(add_annotation).get(get_annotations))
         .route("/api/compare", get(compare_endpoint))
+        .route("/api/process/:pid/dump", post(capture_process_dump_handler))
+        .route("/api/dumps", get(list_dumps_handler))
+        .route("/api/dumps/:filename/download", get(download_dump_handler))
+        .route("/api/system/hardware", get(get_hardware_system_info_handler))
         .route("/ws", get(websocket_handler))
         .with_state(Arc::new(engine));
 
@@ -333,4 +337,88 @@ async fn handle_socket(mut socket: WebSocket, engine: Arc<TelemetryEngine>) {
             }
         }
     }
+}
+
+async fn capture_process_dump_handler(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(pid): Path<u32>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.capture_process_dump(pid) {
+        Ok(result) => Ok(Json(serde_json::to_value(result).unwrap())),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
+}
+
+async fn list_dumps_handler() -> Json<serde_json::Value> {
+    let mut dumps = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("dumps") {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.ends_with(".dmp") {
+                        let created = meta
+                            .created()
+                            .or_else(|_| meta.modified())
+                            .ok()
+                            .and_then(|t| {
+                                let duration = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+                                chrono::DateTime::from_timestamp(duration.as_secs() as i64, 0)
+                            })
+                            .map(|dt| dt.to_rfc3339())
+                            .unwrap_or_default();
+
+                        dumps.push(serde_json::json!({
+                            "filename": name,
+                            "size_bytes": meta.len(),
+                            "created_at_iso": created,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    // Sort newest first
+    dumps.sort_by(|a, b| {
+        let b_t = b.get("created_at_iso").and_then(|v| v.as_str()).unwrap_or("");
+        let a_t = a.get("created_at_iso").and_then(|v| v.as_str()).unwrap_or("");
+        b_t.cmp(a_t)
+    });
+    Json(serde_json::json!({ "dumps": dumps }))
+}
+
+async fn download_dump_handler(
+    Path(filename): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let safe_filename = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "Invalid filename".to_string()))?;
+
+    let path = std::path::Path::new("dumps").join(safe_filename);
+    if !path.exists() {
+        return Err((StatusCode::NOT_FOUND, "Dump file not found".to_string()));
+    }
+
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let disposition = format!("attachment; filename=\"{}\"", safe_filename);
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(val) = axum::http::HeaderValue::from_str(&disposition) {
+        headers.insert(axum::http::header::CONTENT_DISPOSITION, val);
+    }
+
+    Ok((headers, bytes))
+}
+
+async fn get_hardware_system_info_handler(
+    State(engine): State<Arc<TelemetryEngine>>,
+) -> Json<crate::models::HardwareSystemInfo> {
+    Json(engine.get_hardware_system_info())
 }

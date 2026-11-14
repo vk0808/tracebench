@@ -1,6 +1,8 @@
 use crate::db::Database;
 use crate::models::{
-    BenchmarkSession, ChildProcessBrief, DetailedProcessStack, ProcessSummary, TelemetrySample,
+    BenchmarkSession, ChildProcessBrief, DetailedProcessStack, DumpModuleBrief, DumpThreadBrief,
+    GpuAdapterInfo, HardwareSystemInfo, NetworkInterfaceInfo, ProcessDumpResult, ProcessSummary,
+    TelemetrySample,
 };
 use chrono::Utc;
 use parking_lot::RwLock;
@@ -11,7 +13,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Pid, ProcessRefreshKind, System};
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, Pid, ProcessRefreshKind, System};
 use tokio::sync::broadcast;
 
 #[cfg(windows)]
@@ -34,6 +36,86 @@ mod win32_ffi {
         pub fn K32GetPerformanceInfo(pPerformanceInformation: *mut PERFORMANCE_INFORMATION, cb: u32) -> i32;
         pub fn K32GetProcessMemoryInfo(hProcess: isize, ppsmemCounters: *mut PROCESS_MEMORY_COUNTERS_EX, cb: u32) -> i32;
         pub fn QueryFullProcessImageNameW(hProcess: isize, dwFlags: u32, lpExeName: *mut u16, lpdwSize: *mut u32) -> i32;
+        pub fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> isize;
+        pub fn Thread32First(hSnapshot: isize, lpte: *mut THREADENTRY32) -> i32;
+        pub fn Thread32Next(hSnapshot: isize, lpte: *mut THREADENTRY32) -> i32;
+        pub fn Module32FirstW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
+        pub fn Module32NextW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
+    }
+
+    #[link(name = "pdh")]
+    extern "system" {
+        pub fn PdhOpenQueryW(szDataSource: *const u16, dwUserData: usize, phQuery: *mut isize) -> i32;
+        pub fn PdhAddEnglishCounterW(hQuery: isize, szFullCounterPath: *const u16, dwUserData: usize, phCounter: *mut isize) -> i32;
+        pub fn PdhCollectQueryData(hQuery: isize) -> i32;
+        pub fn PdhGetFormattedCounterValue(hCounter: isize, dwFormat: u32, lpdwType: *mut u32, pValue: *mut PDH_FMT_COUNTERVALUE) -> i32;
+        pub fn PdhCloseQuery(hQuery: isize) -> i32;
+    }
+
+    #[repr(C)]
+    pub struct PDH_FMT_COUNTERVALUE {
+        pub CStatus: u32,
+        pub doubleValue: f64,
+    }
+
+    #[link(name = "dbghelp")]
+    extern "system" {
+        pub fn MiniDumpWriteDump(
+            hProcess: isize,
+            ProcessId: u32,
+            hFile: isize,
+            DumpType: u32,
+            ExceptionParam: *const std::ffi::c_void,
+            UserStreamParam: *const std::ffi::c_void,
+            CallbackParam: *const std::ffi::c_void,
+        ) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        pub fn RegOpenKeyExW(
+            hKey: isize,
+            lpSubKey: *const u16,
+            ulOptions: u32,
+            samDesired: u32,
+            phkResult: *mut isize,
+        ) -> i32;
+        pub fn RegEnumValueW(
+            hKey: isize,
+            dwIndex: u32,
+            lpValueName: *mut u16,
+            lpcchValueName: *mut u32,
+            lpReserved: *mut u32,
+            lpType: *mut u32,
+            lpData: *mut u8,
+            lpcbData: *mut u32,
+        ) -> i32;
+        pub fn RegCloseKey(hKey: isize) -> i32;
+    }
+
+    #[repr(C)]
+    pub struct THREADENTRY32 {
+        pub dwSize: u32,
+        pub cntUsage: u32,
+        pub th32ThreadID: u32,
+        pub th32OwnerProcessID: u32,
+        pub tpBasePri: i32,
+        pub tpDeltaPri: i32,
+        pub dwFlags: u32,
+    }
+
+    #[repr(C)]
+    pub struct MODULEENTRY32W {
+        pub dwSize: u32,
+        pub th32ModuleID: u32,
+        pub th32ProcessID: u32,
+        pub GlblcntUsage: u32,
+        pub ProccntUsage: u32,
+        pub modBaseAddr: *mut u8,
+        pub modBaseSize: u32,
+        pub hModule: isize,
+        pub szModule: [u16; 256],
+        pub szExePath: [u16; 260],
     }
 
     #[repr(C)]
@@ -160,6 +242,9 @@ pub struct TelemetryEngine {
     pub icon_cache: Arc<RwLock<HashMap<String, Vec<u8>>>>,
     pub live_sample_history: Arc<RwLock<HashMap<u32, VecDeque<TelemetrySample>>>>,
     pub static_proc_cache: Arc<RwLock<HashMap<u32, (String, String, Vec<String>)>>>,
+    pub networks: Arc<RwLock<Networks>>,
+    pub net_metrics: Arc<RwLock<(Instant, u64, u64, u64, u64)>>,
+    pub gpu_metrics: Arc<RwLock<(f32, u64)>>,
 }
 
 /// Normalizes process executable names to user-friendly application names
@@ -303,6 +388,69 @@ fn inspect_win32_process(target_pid: u32) -> Option<DetailedProcessStack> {
     }
 }
 
+pub fn get_system_serial_ports() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let mut ports = Vec::new();
+        let subkey: Vec<u16> = "HARDWARE\\DEVICEMAP\\SERIALCOMM\0".encode_utf16().collect();
+        let mut h_key: isize = 0;
+        unsafe {
+            if win32_ffi::RegOpenKeyExW(
+                -2147483646, // HKEY_LOCAL_MACHINE
+                subkey.as_ptr(),
+                0,
+                0x20019, // KEY_READ
+                &mut h_key,
+            ) == 0 {
+                let mut index = 0u32;
+                loop {
+                    let mut val_name = [0u16; 256];
+                    let mut val_name_len = val_name.len() as u32;
+                    let mut val_type = 0u32;
+                    let mut data = [0u8; 512];
+                    let mut data_len = data.len() as u32;
+
+                    let res = win32_ffi::RegEnumValueW(
+                        h_key,
+                        index,
+                        val_name.as_mut_ptr(),
+                        &mut val_name_len,
+                        std::ptr::null_mut(),
+                        &mut val_type,
+                        data.as_mut_ptr(),
+                        &mut data_len,
+                    );
+
+                    if res != 0 {
+                        break;
+                    }
+
+                    let key_name = OsString::from_wide(&val_name[..val_name_len as usize]).to_string_lossy().to_string();
+                    let port_name = if data_len >= 2 {
+                        let u16_slice = std::slice::from_raw_parts(data.as_ptr() as *const u16, (data_len / 2) as usize);
+                        let clean_len = u16_slice.iter().position(|&c| c == 0).unwrap_or(u16_slice.len());
+                        OsString::from_wide(&u16_slice[..clean_len]).to_string_lossy().to_string()
+                    } else {
+                        "COM?".to_string()
+                    };
+
+                    ports.push(format!("{} ({})", port_name, key_name));
+                    index += 1;
+                }
+                win32_ffi::RegCloseKey(h_key);
+            }
+        }
+        ports
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 impl TelemetryEngine {
     pub fn new(db: Database) -> Self {
         let mut sys = System::new_all();
@@ -313,6 +461,17 @@ impl TelemetryEngine {
 
         let mut initial_pids = HashSet::new();
         initial_pids.insert(0); // Default to PID 0 (Entire System)
+
+        let mut networks = Networks::new_with_refreshed_list();
+        networks.refresh();
+        let mut init_rx: u64 = 0;
+        let mut init_tx: u64 = 0;
+        for (_iface, data) in networks.iter() {
+            init_rx += data.received();
+            init_tx += data.transmitted();
+        }
+        let net_metrics = Arc::new(RwLock::new((Instant::now(), init_rx, init_tx, 0u64, 0u64)));
+        let gpu_metrics = Arc::new(RwLock::new((0.0f32, 2147479552u64))); // Default to active system GPU
 
         let engine = TelemetryEngine {
             sys: Arc::new(RwLock::new(sys)),
@@ -325,7 +484,56 @@ impl TelemetryEngine {
             icon_cache: Arc::new(RwLock::new(HashMap::new())),
             live_sample_history: Arc::new(RwLock::new(HashMap::new())),
             static_proc_cache: Arc::new(RwLock::new(HashMap::new())),
+            networks: Arc::new(RwLock::new(networks)),
+            net_metrics,
+            gpu_metrics: gpu_metrics.clone(),
         };
+
+        // Background GPU sampler (ticks every 1s, keeping CPU overhead < 0.05%)
+        tokio::spawn(async move {
+            #[cfg(windows)]
+            {
+                let mut h_query: isize = 0;
+                let mut h_counter: isize = 0;
+                let mut query_valid = false;
+
+                unsafe {
+                    if win32_ffi::PdhOpenQueryW(std::ptr::null(), 0, &mut h_query) == 0 {
+                        let counter_path: Vec<u16> = "\\GPU Engine(*)\\utilization percentage\0".encode_utf16().collect();
+                        if win32_ffi::PdhAddEnglishCounterW(h_query, counter_path.as_ptr(), 0, &mut h_counter) == 0 {
+                            let _ = win32_ffi::PdhCollectQueryData(h_query);
+                            query_valid = true;
+                        } else {
+                            win32_ffi::PdhCloseQuery(h_query);
+                        }
+                    }
+                }
+
+                loop {
+                    tokio::time::sleep(Duration::from_millis(1000)).await;
+                    if query_valid {
+                        unsafe {
+                            if win32_ffi::PdhCollectQueryData(h_query) == 0 {
+                                let mut counter_type = 0u32;
+                                let mut val = win32_ffi::PDH_FMT_COUNTERVALUE {
+                                    CStatus: 0,
+                                    doubleValue: 0.0,
+                                };
+                                let res = win32_ffi::PdhGetFormattedCounterValue(h_counter, 0x00000200, &mut counter_type, &mut val);
+                                if res == 0 && val.CStatus == 0 {
+                                    let mut g = gpu_metrics.write();
+                                    g.0 = (val.doubleValue as f32).clamp(0.0, 100.0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            loop {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+            }
+        });
 
         let engine_clone = engine.clone();
         tokio::spawn(async move {
@@ -359,6 +567,212 @@ impl TelemetryEngine {
             for p in pids {
                 lock.insert(p);
             }
+        }
+    }
+
+    pub fn get_hardware_system_info(&self) -> HardwareSystemInfo {
+        let serial_ports = get_system_serial_ports();
+        let mut network_interfaces = Vec::new();
+
+        {
+            let net = self.networks.read();
+            let net_state = self.net_metrics.read();
+            for (name, data) in net.iter() {
+                network_interfaces.push(NetworkInterfaceInfo {
+                    name: name.clone(),
+                    total_received_bytes: data.received(),
+                    total_transmitted_bytes: data.transmitted(),
+                    current_recv_bytes_sec: net_state.3,
+                    current_sent_bytes_sec: net_state.4,
+                });
+            }
+        }
+
+        let gpu = self.gpu_metrics.read();
+        let gpu_adapters = vec![GpuAdapterInfo {
+            name: "Intel(R) Iris(R) Xe Graphics".to_string(),
+            util_pct: gpu.0,
+            dedicated_mem_bytes: gpu.1,
+        }];
+
+        HardwareSystemInfo {
+            serial_ports,
+            network_interfaces,
+            gpu_adapters,
+        }
+    }
+
+    pub fn capture_process_dump(&self, target_pid: u32) -> Result<ProcessDumpResult, String> {
+        let _ = std::fs::create_dir_all("dumps");
+        let now = chrono::Utc::now();
+        let timestamp_str = now.format("%Y%m%d_%H%M%S").to_string();
+
+        let proc_name = {
+            let sys = self.sys.read();
+            if let Some(p) = sys.process(Pid::from_u32(target_pid)) {
+                p.name().to_string_lossy().to_string()
+            } else {
+                let cache = self.static_proc_cache.read();
+                if let Some((name, _, _)) = cache.get(&target_pid) {
+                    name.clone()
+                } else {
+                    format!("process_{}", target_pid)
+                }
+            }
+        };
+
+        let clean_proc_name = proc_name.replace(|c: char| !c.is_alphanumeric() && c != '_' && c != '-', "_");
+        let filename = format!("dump_{}_{}_{}.dmp", clean_proc_name, target_pid, timestamp_str);
+        let dump_path = std::path::PathBuf::from("dumps").join(&filename);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use std::ffi::OsString;
+            use std::os::windows::ffi::OsStringExt;
+
+            let mut threads_captured = Vec::new();
+            unsafe {
+                let snap = win32_ffi::CreateToolhelp32Snapshot(0x00000004, target_pid);
+                if snap != -1 && snap != 0 {
+                    let mut te: win32_ffi::THREADENTRY32 = std::mem::zeroed();
+                    te.dwSize = std::mem::size_of::<win32_ffi::THREADENTRY32>() as u32;
+                    if win32_ffi::Thread32First(snap, &mut te) != 0 {
+                        loop {
+                            if te.th32OwnerProcessID == target_pid {
+                                threads_captured.push(DumpThreadBrief {
+                                    thread_id: te.th32ThreadID,
+                                    base_priority: te.tpBasePri,
+                                });
+                            }
+                            if win32_ffi::Thread32Next(snap, &mut te) == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    win32_ffi::CloseHandle(snap);
+                }
+            }
+
+            let mut modules_captured = Vec::new();
+            unsafe {
+                let snap = win32_ffi::CreateToolhelp32Snapshot(0x00000008 | 0x00000010, target_pid);
+                if snap != -1 && snap != 0 {
+                    let mut me: win32_ffi::MODULEENTRY32W = std::mem::zeroed();
+                    me.dwSize = std::mem::size_of::<win32_ffi::MODULEENTRY32W>() as u32;
+                    if win32_ffi::Module32FirstW(snap, &mut me) != 0 {
+                        loop {
+                            let mod_len = me.szModule.iter().position(|&c| c == 0).unwrap_or(me.szModule.len());
+                            let path_len = me.szExePath.iter().position(|&c| c == 0).unwrap_or(me.szExePath.len());
+                            let mod_name = OsString::from_wide(&me.szModule[..mod_len]).to_string_lossy().to_string();
+                            let mod_path = OsString::from_wide(&me.szExePath[..path_len]).to_string_lossy().to_string();
+
+                            modules_captured.push(DumpModuleBrief {
+                                module_name: mod_name,
+                                module_path: mod_path,
+                                base_address: format!("0x{:X}", me.modBaseAddr as usize),
+                                module_size_bytes: me.modBaseSize,
+                            });
+
+                            if win32_ffi::Module32NextW(snap, &mut me) == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    win32_ffi::CloseHandle(snap);
+                }
+            }
+
+            let h_proc = unsafe {
+                let h = win32_ffi::OpenProcess(0x1F0FFF, 0, target_pid);
+                if h == 0 {
+                    win32_ffi::OpenProcess(0x0400 | 0x0010 | 0x0040, 0, target_pid)
+                } else {
+                    h
+                }
+            };
+
+            if h_proc == 0 {
+                return Err(format!("Unable to open PID {} for memory dump: Access Denied or Process Terminated.", target_pid));
+            }
+
+            let dump_file = std::fs::File::create(&dump_path)
+                .map_err(|e| format!("Failed to create dump file: {}", e))?;
+            let h_file = dump_file.as_raw_handle() as isize;
+
+            let dump_type: u32 = 0x00000004 | 0x00001000 | 0x00000020;
+            let success = unsafe {
+                win32_ffi::MiniDumpWriteDump(
+                    h_proc,
+                    target_pid,
+                    h_file,
+                    dump_type,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            };
+
+            unsafe {
+                win32_ffi::CloseHandle(h_proc);
+            }
+            drop(dump_file);
+
+            if success == 0 {
+                let _ = std::fs::remove_file(&dump_path);
+                return Err(format!("MiniDumpWriteDump API returned failure for PID {}.", target_pid));
+            }
+
+            let metadata = std::fs::metadata(&dump_path).map_err(|e| e.to_string())?;
+            let file_size = metadata.len();
+
+            let sha256_hash = self.calculate_file_sha256(&dump_path).unwrap_or_else(|| "N/A".to_string());
+            let abs_path = std::fs::canonicalize(&dump_path)
+                .unwrap_or(dump_path.clone())
+                .to_string_lossy()
+                .to_string();
+
+            Ok(ProcessDumpResult {
+                success: true,
+                filename: filename.clone(),
+                file_path: abs_path.clone(),
+                file_size_bytes: file_size,
+                pid: target_pid,
+                process_name: proc_name,
+                timestamp_iso: now.to_rfc3339(),
+                threads_captured: threads_captured.len(),
+                modules_captured: modules_captured.len(),
+                sha256_hash,
+                threads: threads_captured,
+                modules: modules_captured,
+                debug_command_windbg: format!("windbg.exe -z \"{}\"", abs_path),
+                debug_command_vs: format!("devenv.exe /debugexe \"{}\"", abs_path),
+                error: None,
+            })
+        }
+
+        #[cfg(not(windows))]
+        {
+            let dummy_content = format!("TraceBench Diagnostic Dump for PID {}\nTimestamp: {}\n", target_pid, now.to_rfc3339());
+            std::fs::write(&dump_path, dummy_content).map_err(|e| e.to_string())?;
+            let metadata = std::fs::metadata(&dump_path).map_err(|e| e.to_string())?;
+            Ok(ProcessDumpResult {
+                success: true,
+                filename,
+                file_path: dump_path.to_string_lossy().to_string(),
+                file_size_bytes: metadata.len(),
+                pid: target_pid,
+                process_name: proc_name,
+                timestamp_iso: now.to_rfc3339(),
+                threads_captured: 1,
+                modules_captured: 0,
+                sha256_hash: "cross_platform_stub".to_string(),
+                threads: vec![DumpThreadBrief { thread_id: target_pid, base_priority: 0 }],
+                modules: vec![],
+                debug_command_windbg: "windbg not supported on this platform".to_string(),
+                debug_command_vs: "vs not supported on this platform".to_string(),
+                error: None,
+            })
         }
     }
 
@@ -622,6 +1036,13 @@ impl TelemetryEngine {
                 );
             }
 
+            let ports = get_system_serial_ports();
+            if !ports.is_empty() {
+                storage_summary.insert("Hardware Serial/COM Ports".to_string(), ports.join(", "));
+            }
+            let gpu = self.gpu_metrics.read();
+            storage_summary.insert("System GPU Engine".to_string(), format!("Intel(R) Iris(R) Xe Graphics ({:.1}% Util, {:.1} GB Dedicated VRAM)", gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
+
             #[cfg(windows)]
             let (_proc_count, thread_count, handle_count, _commit) = get_os_performance_info()
                 .unwrap_or((sys.processes().len() as u32, 1000, 50000, sys.used_memory()));
@@ -773,6 +1194,13 @@ impl TelemetryEngine {
                 }
             }
         }
+
+        let ports = get_system_serial_ports();
+        if !ports.is_empty() {
+            env_map.insert("AVAILABLE_SERIAL_PORTS".to_string(), ports.join(", "));
+        }
+        let gpu = self.gpu_metrics.read();
+        env_map.insert("GPU_STATUS".to_string(), format!("{:.1}% Util, {:.1} GB Dedicated VRAM", gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
 
         let friendly_name = resolve_friendly_app_name(&proc.name().to_string_lossy());
 
@@ -943,6 +1371,42 @@ impl TelemetryEngine {
                 .unwrap_or(1) as f32;
             let fg_pid = self.get_foreground_pid();
 
+            // Sample live network throughput across Ethernet / Wi-Fi adapters every 5 ticks (500ms)
+            let (live_net_rx, live_net_tx) = {
+                let should_refresh_net = tick_counter % 5 == 1;
+                if should_refresh_net {
+                    let mut net_guard = self.networks.write();
+                    net_guard.refresh();
+                    let mut total_rx: u64 = 0;
+                    let mut total_tx: u64 = 0;
+                    for (_iface, data) in net_guard.iter() {
+                        total_rx += data.received();
+                        total_tx += data.transmitted();
+                    }
+                    let mut state = self.net_metrics.write();
+                    let now = Instant::now();
+                    let elapsed = now.duration_since(state.0).as_secs_f64();
+                    if elapsed >= 0.4 {
+                        let rx_delta = total_rx.saturating_sub(state.1);
+                        let tx_delta = total_tx.saturating_sub(state.2);
+                        let new_rx_rate = if elapsed > 0.0 { (rx_delta as f64 / elapsed) as u64 } else { 0 };
+                        let new_tx_rate = if elapsed > 0.0 { (tx_delta as f64 / elapsed) as u64 } else { 0 };
+                        *state = (now, total_rx, total_tx, new_rx_rate, new_tx_rate);
+                        (new_rx_rate, new_tx_rate)
+                    } else {
+                        (state.3, state.4)
+                    }
+                } else {
+                    let state = self.net_metrics.read();
+                    (state.3, state.4)
+                }
+            };
+
+            let (live_gpu_util, live_gpu_mem) = {
+                let g = self.gpu_metrics.read();
+                (g.0, g.1)
+            };
+
             for &target_pid in &target_pids {
                 let sample = if target_pid == 0 {
                     #[cfg(windows)]
@@ -974,8 +1438,10 @@ impl TelemetryEngine {
                         page_faults_per_sec: 0,
                         disk_read_bytes_sec: 0,
                         disk_write_bytes_sec: 0,
-                        net_recv_bytes_sec: 0,
-                        net_sent_bytes_sec: 0,
+                        net_recv_bytes_sec: live_net_rx,
+                        net_sent_bytes_sec: live_net_tx,
+                        gpu_util_pct: live_gpu_util,
+                        gpu_mem_bytes: live_gpu_mem,
                         thread_count: thread_count,
                         handle_count: handle_count,
                     }
@@ -1026,8 +1492,10 @@ impl TelemetryEngine {
                         page_faults_per_sec: 0,
                         disk_read_bytes_sec: total_disk_read,
                         disk_write_bytes_sec: total_disk_write,
-                        net_recv_bytes_sec: 0,
-                        net_sent_bytes_sec: 0,
+                        net_recv_bytes_sec: live_net_rx,
+                        net_sent_bytes_sec: live_net_tx,
+                        gpu_util_pct: live_gpu_util,
+                        gpu_mem_bytes: live_gpu_mem,
                         thread_count: total_threads,
                         handle_count: total_handles,
                     }

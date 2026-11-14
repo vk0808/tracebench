@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { DetailedProcessStack } from '../types';
-import { fetchProcessStack } from '../api';
+import { DetailedProcessStack, ProcessDumpResult } from '../types';
+import { fetchProcessStack, captureProcessDump } from '../api';
 import { AppIcon } from './AppIcon';
+import { DumpInspectorModal } from './DumpInspectorModal';
 import {
   ArrowLeft,
   Play,
@@ -17,6 +18,9 @@ import {
   ShieldCheck,
   Clock,
   Search,
+  Camera,
+  Radio,
+  Wifi,
 } from 'lucide-react';
 
 interface ProcessDetailsViewProps {
@@ -39,6 +43,8 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [envFilter, setEnvFilter] = useState('');
+  const [dumping, setDumping] = useState(false);
+  const [activeDumpResult, setActiveDumpResult] = useState<ProcessDumpResult | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -145,17 +151,36 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2.5 self-start md:self-auto shrink-0">
+        <div className="flex items-center gap-2.5 self-start md:self-auto shrink-0 flex-wrap">
           <button
             onClick={() => onStreamLive(stack.pid)}
-            className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 text-xs font-bold px-3.5 py-2 rounded-xl transition"
+            className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 text-xs font-bold px-3.5 py-2 rounded-xl transition cursor-pointer"
           >
             <Activity size={14} className="text-blue-500" />
             <span>Stream Live in Telemetry</span>
           </button>
           <button
+            onClick={async () => {
+              setDumping(true);
+              try {
+                const dump = await captureProcessDump(stack.pid);
+                setActiveDumpResult(dump);
+              } catch (e: any) {
+                alert(e.message || 'Failed to capture memory dump');
+              } finally {
+                setDumping(false);
+              }
+            }}
+            disabled={dumping}
+            className="flex items-center gap-1.5 bg-purple-50 dark:bg-purple-950/70 hover:bg-purple-100 dark:hover:bg-purple-900/80 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-bold px-3.5 py-2 rounded-xl transition cursor-pointer shadow-xs"
+            title="Capture Diagnostic Minidump (.dmp) with thread callstacks and loaded modules"
+          >
+            <Camera size={14} className={dumping ? 'animate-spin' : ''} />
+            <span>{dumping ? 'Capturing Dump...' : 'Diagnostic Dump (.dmp)'}</span>
+          </button>
+          <button
             onClick={() => onRequestRecord(stack.pid, stack.name)}
-            className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition shadow-xs active:scale-95"
+            className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition shadow-xs active:scale-95 cursor-pointer"
           >
             <Play size={14} fill="currentColor" />
             <span>Configure Benchmark Record</span>
@@ -375,6 +400,13 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
           </table>
         </div>
       </div>
+
+      {activeDumpResult && (
+        <DumpInspectorModal
+          dumpResult={activeDumpResult}
+          onClose={() => setActiveDumpResult(null)}
+        />
+      )}
     </div>
   );
 };

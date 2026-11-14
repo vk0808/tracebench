@@ -62,8 +62,68 @@ pub struct TelemetrySample {
     pub disk_write_bytes_sec: u64,
     pub net_recv_bytes_sec: u64,
     pub net_sent_bytes_sec: u64,
+    #[serde(default)]
+    pub gpu_util_pct: f32,
+    #[serde(default)]
+    pub gpu_mem_bytes: u64,
     pub thread_count: u32,
     pub handle_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessDumpResult {
+    pub success: bool,
+    pub filename: String,
+    pub file_path: String,
+    pub file_size_bytes: u64,
+    pub pid: u32,
+    pub process_name: String,
+    pub timestamp_iso: String,
+    pub threads_captured: usize,
+    pub modules_captured: usize,
+    pub sha256_hash: String,
+    pub threads: Vec<DumpThreadBrief>,
+    pub modules: Vec<DumpModuleBrief>,
+    pub debug_command_windbg: String,
+    pub debug_command_vs: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DumpThreadBrief {
+    pub thread_id: u32,
+    pub base_priority: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DumpModuleBrief {
+    pub module_name: String,
+    pub module_path: String,
+    pub base_address: String,
+    pub module_size_bytes: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HardwareSystemInfo {
+    pub serial_ports: Vec<String>,
+    pub network_interfaces: Vec<NetworkInterfaceInfo>,
+    pub gpu_adapters: Vec<GpuAdapterInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkInterfaceInfo {
+    pub name: String,
+    pub total_received_bytes: u64,
+    pub total_transmitted_bytes: u64,
+    pub current_recv_bytes_sec: u64,
+    pub current_sent_bytes_sec: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GpuAdapterInfo {
+    pub name: String,
+    pub util_pct: f32,
+    pub dedicated_mem_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

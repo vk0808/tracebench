@@ -543,6 +543,9 @@ export const App: React.FC = () => {
             sessions={sessions}
             onLoadSessionToViewer={handleLoadSessionToViewer}
             onRefreshSessions={refreshSessions}
+            onCompareSessions={() => {
+              setActiveTab('compare');
+            }}
             onOpenPdfReport={(s, sSamples) => {
               setCompletedSession(s);
               setCompletedSamples(sSamples);

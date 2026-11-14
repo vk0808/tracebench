@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { ProcessInfo } from '../types';
+import { ProcessDumpResult, ProcessInfo } from '../types';
 import { AppIcon } from './AppIcon';
-import { Search, Play, Info, RefreshCw, Eye, Layers } from 'lucide-react';
+import { captureProcessDump } from '../api';
+import { DumpInspectorModal } from './DumpInspectorModal';
+import { Search, Play, Info, RefreshCw, Eye, Layers, Camera } from 'lucide-react';
 import { formatBytes, formatCpu, formatCount } from '../utils/formatters';
 
 interface ProcessExplorerViewProps {
@@ -21,6 +23,8 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'foreground' | 'high_cpu' | 'high_mem'>('all');
+  const [activeDumpResult, setActiveDumpResult] = useState<ProcessDumpResult | null>(null);
+  const [dumpingPid, setDumpingPid] = useState<number | null>(null);
 
   const filtered = processes.filter((p) => {
     const matchesSearch =
@@ -238,6 +242,24 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                             <Info size={14} />
                           </button>
                           <button
+                            onClick={async () => {
+                              setDumpingPid(proc.pid);
+                              try {
+                                const dump = await captureProcessDump(proc.pid);
+                                setActiveDumpResult(dump);
+                              } catch (e: any) {
+                                alert(e.message || 'Failed to capture memory dump');
+                              } finally {
+                                setDumpingPid(null);
+                              }
+                            }}
+                            disabled={dumpingPid === proc.pid}
+                            className="p-1.5 text-slate-500 hover:text-purple-600 dark:hover:text-purple-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
+                            title="Capture Diagnostic Minidump (.dmp) for Engineering Debugging"
+                          >
+                            <Camera size={14} className={dumpingPid === proc.pid ? 'animate-spin text-purple-600' : ''} />
+                          </button>
+                          <button
                             onClick={() => onRequestRecordProcess(proc)}
                             className="flex items-center gap-1 px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition shadow-xs cursor-pointer active:scale-95"
                             title="Configure & Record Benchmark"
@@ -255,6 +277,13 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
           </table>
         </div>
       </div>
+
+      {activeDumpResult && (
+        <DumpInspectorModal
+          dumpResult={activeDumpResult}
+          onClose={() => setActiveDumpResult(null)}
+        />
+      )}
     </div>
   );
 };

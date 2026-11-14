@@ -31,6 +31,8 @@ export interface TelemetrySample {
   disk_write_bytes_sec: number;
   net_recv_bytes_sec: number;
   net_sent_bytes_sec: number;
+  gpu_util_pct?: number;
+  gpu_mem_bytes?: number;
   thread_count: number;
   handle_count: number;
 }
@@ -99,4 +101,60 @@ export interface ComparisonResult {
     rss_a: number;
     rss_b: number;
   }[];
+}
+
+export interface DumpThreadBrief {
+  thread_id: number;
+  base_priority: number;
+}
+
+export interface DumpModuleBrief {
+  module_name: string;
+  module_path: string;
+  base_address: string;
+  module_size_bytes: number;
+}
+
+export interface ProcessDumpResult {
+  success: boolean;
+  filename: string;
+  file_path: string;
+  file_size_bytes: number;
+  pid: number;
+  process_name: string;
+  timestamp_iso: string;
+  threads_captured: number;
+  modules_captured: number;
+  sha256_hash: string;
+  threads: DumpThreadBrief[];
+  modules: DumpModuleBrief[];
+  debug_command_windbg: string;
+  debug_command_vs: string;
+  error?: string;
+}
+
+export interface DumpFileInfo {
+  filename: string;
+  size_bytes: number;
+  created_at_iso: string;
+}
+
+export interface NetworkInterfaceInfo {
+  name: string;
+  total_received_bytes: number;
+  total_transmitted_bytes: number;
+  current_recv_bytes_sec: number;
+  current_sent_bytes_sec: number;
+}
+
+export interface GpuAdapterInfo {
+  name: string;
+  util_pct: number;
+  dedicated_mem_bytes: number;
+}
+
+export interface HardwareSystemInfo {
+  serial_ports: string[];
+  network_interfaces: NetworkInterfaceInfo[];
+  gpu_adapters: GpuAdapterInfo[];
 }
