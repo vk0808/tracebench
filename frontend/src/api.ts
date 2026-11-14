@@ -7,6 +7,7 @@ import {
   ProcessDumpResult,
   ProcessInfo,
   TelemetrySample,
+  DiagnosticFlightPackage,
 } from './types';
 
 const isDev = typeof window !== 'undefined' && window.location.port === '5173';
@@ -243,14 +244,42 @@ export function subscribeWebSocket(
   };
 }
 
-export async function captureProcessDump(pid: number): Promise<ProcessDumpResult> {
-  const res = await fetch(`${API_BASE}/api/process/${pid}/dump`, {
+export async function captureProcessDump(pid: number, full: boolean = false): Promise<ProcessDumpResult> {
+  const res = await fetch(`${API_BASE}/api/process/${pid}/dump?full=${full}`, {
     method: 'POST',
   });
   if (!res.ok) {
     const err = await res.text();
     throw new Error(err || `Failed to capture dump for PID ${pid}`);
   }
+  return await res.json();
+}
+
+export async function startDiagnosticFlight(pid: number): Promise<{ success: boolean; message: string }> {
+  const res = await fetch(`${API_BASE}/api/process/${pid}/flight/start`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(err || `Failed to start diagnostic flight for PID ${pid}`);
+  }
+  return await res.json();
+}
+
+export async function stopDiagnosticFlight(pid: number): Promise<DiagnosticFlightPackage> {
+  const res = await fetch(`${API_BASE}/api/process/${pid}/flight/stop`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(err || `Failed to stop diagnostic flight for PID ${pid}`);
+  }
+  return await res.json();
+}
+
+export async function fetchDiagnosticFlightStatus(pid: number): Promise<{ recording: boolean; elapsed_seconds?: number; samples_collected?: number }> {
+  const res = await fetch(`${API_BASE}/api/process/${pid}/flight/status`);
+  if (!res.ok) throw new Error('Failed to fetch flight status');
   return await res.json();
 }
 

@@ -84,6 +84,12 @@ impl Database {
         // Graceful column migrations for existing databases
         let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN gpu_util_pct REAL DEFAULT 0;", []);
         let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN gpu_mem_bytes INTEGER DEFAULT 0;", []);
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN net_eth_recv_bytes_sec INTEGER DEFAULT 0;", []);
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN net_eth_sent_bytes_sec INTEGER DEFAULT 0;", []);
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN net_wifi_recv_bytes_sec INTEGER DEFAULT 0;", []);
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN net_wifi_sent_bytes_sec INTEGER DEFAULT 0;", []);
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN self_memory_rss_bytes INTEGER DEFAULT 0;", []);
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN tree_process_count INTEGER DEFAULT 1;", []);
 
         Ok(Database {
             conn: Arc::new(Mutex::new(conn)),
@@ -212,9 +218,12 @@ impl Database {
                     memory_rss_bytes, memory_vsz_bytes, page_faults_per_sec,
                     disk_read_bytes_sec, disk_write_bytes_sec,
                     net_recv_bytes_sec, net_sent_bytes_sec,
+                    net_eth_recv_bytes_sec, net_eth_sent_bytes_sec,
+                    net_wifi_recv_bytes_sec, net_wifi_sent_bytes_sec,
+                    self_memory_rss_bytes, tree_process_count,
                     gpu_util_pct, gpu_mem_bytes,
                     thread_count, handle_count
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             )?;
 
             for s in samples {
@@ -233,6 +242,12 @@ impl Database {
                     s.disk_write_bytes_sec,
                     s.net_recv_bytes_sec,
                     s.net_sent_bytes_sec,
+                    s.net_eth_recv_bytes_sec,
+                    s.net_eth_sent_bytes_sec,
+                    s.net_wifi_recv_bytes_sec,
+                    s.net_wifi_sent_bytes_sec,
+                    s.self_memory_rss_bytes,
+                    s.tree_process_count,
                     s.gpu_util_pct,
                     s.gpu_mem_bytes,
                     s.thread_count,
@@ -380,7 +395,10 @@ impl Database {
             disk_read_bytes_sec, disk_write_bytes_sec,
             net_recv_bytes_sec, net_sent_bytes_sec,
             COALESCE(gpu_util_pct, 0.0), COALESCE(gpu_mem_bytes, 0),
-            thread_count, handle_count
+            thread_count, handle_count,
+            COALESCE(net_eth_recv_bytes_sec, 0), COALESCE(net_eth_sent_bytes_sec, 0),
+            COALESCE(net_wifi_recv_bytes_sec, 0), COALESCE(net_wifi_sent_bytes_sec, 0),
+            COALESCE(self_memory_rss_bytes, 0), COALESCE(tree_process_count, 1)
          FROM telemetry_samples
          WHERE session_id = ?1
            AND (?2 IS NULL OR timestamp_ms >= ?2)
@@ -409,6 +427,12 @@ impl Database {
                 gpu_mem_bytes: row.get(16)?,
                 thread_count: row.get(17)?,
                 handle_count: row.get(18)?,
+                net_eth_recv_bytes_sec: row.get(19)?,
+                net_eth_sent_bytes_sec: row.get(20)?,
+                net_wifi_recv_bytes_sec: row.get(21)?,
+                net_wifi_sent_bytes_sec: row.get(22)?,
+                self_memory_rss_bytes: row.get(23)?,
+                tree_process_count: row.get(24)?,
             })
         })?;
 

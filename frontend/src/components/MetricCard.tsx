@@ -232,6 +232,7 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
 
   return (
     <div
+      onMouseLeave={() => onHoverTimeIndex?.(null)}
       className={`bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 shadow-xs transition-all ${
         isMaximized
           ? 'fixed inset-4 sm:inset-8 z-50 flex flex-col bg-white dark:bg-[#0c1220] shadow-2xl border-blue-500/50'
@@ -305,7 +306,10 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
     </div>
 
       {/* Chart Canvas */}
-      <div className="flex-1 w-full min-h-0 relative">
+      <div 
+        className="flex-1 w-full min-h-0 relative"
+        onMouseLeave={() => onHoverTimeIndex?.(null)}
+      >
         <Line
           ref={chartRef}
           data={{

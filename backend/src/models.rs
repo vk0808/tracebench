@@ -63,6 +63,18 @@ pub struct TelemetrySample {
     pub net_recv_bytes_sec: u64,
     pub net_sent_bytes_sec: u64,
     #[serde(default)]
+    pub net_eth_recv_bytes_sec: u64,
+    #[serde(default)]
+    pub net_eth_sent_bytes_sec: u64,
+    #[serde(default)]
+    pub net_wifi_recv_bytes_sec: u64,
+    #[serde(default)]
+    pub net_wifi_sent_bytes_sec: u64,
+    #[serde(default)]
+    pub self_memory_rss_bytes: u64,
+    #[serde(default)]
+    pub tree_process_count: u32,
+    #[serde(default)]
     pub gpu_util_pct: f32,
     #[serde(default)]
     pub gpu_mem_bytes: u64,
@@ -93,6 +105,24 @@ pub struct ProcessDumpResult {
 pub struct DumpThreadBrief {
     pub thread_id: u32,
     pub base_priority: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticFlightPackage {
+    pub flight_id: String,
+    pub pid: u32,
+    pub process_name: String,
+    pub start_time_iso: String,
+    pub end_time_iso: String,
+    pub duration_seconds: f64,
+    pub sample_count: usize,
+    pub peak_cpu_pct: f32,
+    pub peak_rss_bytes: u64,
+    pub thread_count: usize,
+    pub handle_count: u32,
+    pub freeze_indicators: Vec<String>,
+    pub dump_result: Option<ProcessDumpResult>,
+    pub samples: Vec<TelemetrySample>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

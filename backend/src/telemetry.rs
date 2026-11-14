@@ -101,6 +101,14 @@ mod win32_ffi {
             lpData: *mut u8,
             lpcbData: *mut u32,
         ) -> i32;
+        pub fn RegQueryValueExW(
+            hKey: isize,
+            lpValueName: *const u16,
+            lpReserved: *mut u32,
+            lpType: *mut u32,
+            lpData: *mut u8,
+            lpcbData: *mut u32,
+        ) -> i32;
         pub fn RegCloseKey(hKey: isize) -> i32;
     }
 
@@ -279,6 +287,26 @@ unsafe fn enable_debug_privilege() {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NetworkTotals {
+    pub total_rx: u64,
+    pub total_tx: u64,
+    pub eth_rx: u64,
+    pub eth_tx: u64,
+    pub wifi_rx: u64,
+    pub wifi_tx: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LiveNetRates {
+    pub total_rx: u64,
+    pub total_tx: u64,
+    pub eth_rx: u64,
+    pub eth_tx: u64,
+    pub wifi_rx: u64,
+    pub wifi_tx: u64,
+}
+
 pub struct ActiveSessionState {
     pub session: BenchmarkSession,
     pub target_pid: u32,
@@ -299,8 +327,9 @@ pub struct TelemetryEngine {
     pub live_sample_history: Arc<RwLock<HashMap<u32, VecDeque<TelemetrySample>>>>,
     pub static_proc_cache: Arc<RwLock<HashMap<u32, (String, String, Vec<String>)>>>,
     pub networks: Arc<RwLock<Networks>>,
-    pub net_metrics: Arc<RwLock<(Instant, u64, u64, u64, u64)>>,
+    pub net_metrics: Arc<RwLock<(Instant, NetworkTotals, LiveNetRates)>>,
     pub gpu_metrics: Arc<RwLock<(f32, u64)>>,
+    pub active_flight_recordings: Arc<RwLock<HashMap<u32, (Instant, String, Vec<TelemetrySample>)>>>,
 }
 
 /// Normalizes process executable names to user-friendly application names
@@ -507,6 +536,107 @@ pub fn get_system_serial_ports() -> Vec<String> {
     }
 }
 
+pub fn classify_interface(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    if lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("wlan") || lower.contains("wireless") || lower.contains("802.11") {
+        "wifi"
+    } else if lower.contains("vethernet") || lower.contains("virtual") || lower.contains("vmware") || lower.contains("vbox") || lower.contains("hyper-v") || lower.contains("wsl") || lower.contains("tailscale") || lower.contains("zerotier") {
+        "virtual"
+    } else if lower.contains("loopback") || lower.contains("lo") {
+        "loopback"
+    } else {
+        "ethernet"
+    }
+}
+
+#[cfg(windows)]
+pub fn resolve_windows_service_info(pid: u32) -> Option<(String, String, std::path::PathBuf)> {
+    use std::process::Command;
+    let output = Command::new("cmd")
+        .args(&["/c", &format!("tasklist /svc /fi \"PID eq {}\"", pid)])
+        .output()
+        .ok()?;
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut detected_svc_name = None;
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 3 && parts[1] == pid.to_string() {
+            let svc = parts[2].trim();
+            if svc != "N/A" && !svc.is_empty() {
+                detected_svc_name = Some(svc.to_string());
+                break;
+            }
+        }
+    }
+
+    let svc_name = detected_svc_name?;
+
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let subkey_str = format!("SYSTEM\\CurrentControlSet\\Services\\{}\0", svc_name);
+    let subkey: Vec<u16> = subkey_str.encode_utf16().collect();
+    let mut h_key: isize = 0;
+    unsafe {
+        if win32_ffi::RegOpenKeyExW(
+            -2147483646, // HKEY_LOCAL_MACHINE
+            subkey.as_ptr(),
+            0,
+            0x20019, // KEY_READ
+            &mut h_key,
+        ) == 0 {
+            let val_name: Vec<u16> = "ImagePath\0".encode_utf16().collect();
+            let mut val_type = 0u32;
+            let mut data = [0u8; 1024];
+            let mut data_len = data.len() as u32;
+
+            let res = win32_ffi::RegQueryValueExW(
+                h_key,
+                val_name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut val_type,
+                data.as_mut_ptr(),
+                &mut data_len,
+            );
+
+            let disp_val_name: Vec<u16> = "DisplayName\0".encode_utf16().collect();
+            let mut disp_data = [0u8; 1024];
+            let mut disp_data_len = disp_data.len() as u32;
+            let disp_res = win32_ffi::RegQueryValueExW(
+                h_key,
+                disp_val_name.as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                disp_data.as_mut_ptr(),
+                &mut disp_data_len,
+            );
+
+            win32_ffi::RegCloseKey(h_key);
+
+            if res == 0 && data_len >= 2 {
+                let u16_slice = std::slice::from_raw_parts(data.as_ptr() as *const u16, (data_len / 2) as usize);
+                let clean_len = u16_slice.iter().position(|&c| c == 0).unwrap_or(u16_slice.len());
+                let raw_path = OsString::from_wide(&u16_slice[..clean_len]).to_string_lossy().to_string();
+                let trimmed = raw_path.trim().trim_matches('"').to_string();
+
+                let display_name = if disp_res == 0 && disp_data_len >= 2 {
+                    let disp_u16 = std::slice::from_raw_parts(disp_data.as_ptr() as *const u16, (disp_data_len / 2) as usize);
+                    let disp_clean = disp_u16.iter().position(|&c| c == 0).unwrap_or(disp_u16.len());
+                    OsString::from_wide(&disp_u16[..disp_clean]).to_string_lossy().to_string()
+                } else {
+                    svc_name.clone()
+                };
+
+                if !trimmed.is_empty() {
+                    return Some((svc_name, display_name, std::path::PathBuf::from(trimmed)));
+                }
+            }
+        }
+    }
+    None
+}
+
 impl TelemetryEngine {
     pub fn new(db: Database) -> Self {
         let mut sys = System::new_all();
@@ -520,13 +650,22 @@ impl TelemetryEngine {
 
         let mut networks = Networks::new_with_refreshed_list();
         networks.refresh();
-        let mut init_rx: u64 = 0;
-        let mut init_tx: u64 = 0;
-        for (_iface, data) in networks.iter() {
-            init_rx += data.received();
-            init_tx += data.transmitted();
+        let mut init_totals = NetworkTotals::default();
+        for (iface, data) in networks.iter() {
+            let rx = data.received();
+            let tx = data.transmitted();
+            let kind = classify_interface(iface);
+            init_totals.total_rx += rx;
+            init_totals.total_tx += tx;
+            if kind == "wifi" {
+                init_totals.wifi_rx += rx;
+                init_totals.wifi_tx += tx;
+            } else if kind == "ethernet" {
+                init_totals.eth_rx += rx;
+                init_totals.eth_tx += tx;
+            }
         }
-        let net_metrics = Arc::new(RwLock::new((Instant::now(), init_rx, init_tx, 0u64, 0u64)));
+        let net_metrics = Arc::new(RwLock::new((Instant::now(), init_totals, LiveNetRates::default())));
         let gpu_metrics = Arc::new(RwLock::new((0.0f32, 2147479552u64))); // Default to active system GPU
 
         let engine = TelemetryEngine {
@@ -543,6 +682,7 @@ impl TelemetryEngine {
             networks: Arc::new(RwLock::new(networks)),
             net_metrics,
             gpu_metrics: gpu_metrics.clone(),
+            active_flight_recordings: Arc::new(RwLock::new(HashMap::new())),
         };
 
         // Background GPU sampler (ticks every 1s, keeping CPU overhead < 0.05%)
@@ -632,19 +772,16 @@ impl TelemetryEngine {
 
         {
             let net = self.networks.read();
-            let net_state = self.net_metrics.read();
+            let net_guard = self.net_metrics.read();
+            let rates = net_guard.2;
             for (name, data) in net.iter() {
-                let name_lower = name.to_lowercase();
-                let iface_type = if name_lower.contains("wi-fi") || name_lower.contains("wifi") || name_lower.contains("wlan") || name_lower.contains("wireless") {
-                    "wifi".to_string()
-                } else if name_lower.contains("vethernet") || name_lower.contains("virtual") || name_lower.contains("vmware") || name_lower.contains("vbox") || name_lower.contains("hyper-v") || name_lower.contains("wsl") {
-                    "virtual".to_string()
-                } else if name_lower.contains("loopback") || name_lower.contains("lo") {
-                    "loopback".to_string()
-                } else if name_lower.contains("ethernet") || name_lower.contains("eth") || name_lower.contains("enp") || name_lower.contains("eno") {
-                    "ethernet".to_string()
+                let iface_type = classify_interface(name).to_string();
+                let (rx_rate, tx_rate) = if iface_type == "wifi" {
+                    (rates.wifi_rx, rates.wifi_tx)
+                } else if iface_type == "ethernet" {
+                    (rates.eth_rx, rates.eth_tx)
                 } else {
-                    "other".to_string()
+                    (rates.total_rx, rates.total_tx)
                 };
 
                 network_interfaces.push(NetworkInterfaceInfo {
@@ -652,8 +789,8 @@ impl TelemetryEngine {
                     interface_type: iface_type,
                     total_received_bytes: data.received(),
                     total_transmitted_bytes: data.transmitted(),
-                    current_recv_bytes_sec: net_state.3,
-                    current_sent_bytes_sec: net_state.4,
+                    current_recv_bytes_sec: rx_rate,
+                    current_sent_bytes_sec: tx_rate,
                 });
             }
         }
@@ -675,7 +812,7 @@ impl TelemetryEngine {
         }
     }
 
-    pub fn capture_process_dump(&self, target_pid: u32) -> Result<ProcessDumpResult, String> {
+    pub fn capture_process_dump(&self, target_pid: u32, full_memory: bool) -> Result<ProcessDumpResult, String> {
         let _ = std::fs::create_dir_all("dumps");
         let now = chrono::Utc::now();
         let timestamp_str = now.format("%Y%m%d_%H%M%S").to_string();
@@ -773,6 +910,12 @@ impl TelemetryEngine {
                 }
             }
 
+            if exe_full_path.is_empty() {
+                if let Some((_, _, svc_path)) = resolve_windows_service_info(target_pid) {
+                    exe_full_path = svc_path.to_string_lossy().to_string();
+                }
+            }
+
             if modules_captured.is_empty() && !exe_full_path.is_empty() {
                 let mod_name = std::path::Path::new(&exe_full_path)
                     .file_name()
@@ -787,12 +930,15 @@ impl TelemetryEngine {
             }
 
             let h_proc = unsafe {
-                let h = win32_ffi::OpenProcess(0x1F0FFF, 0, target_pid);
+                // Minimum access required by MiniDumpWriteDump: PROCESS_QUERY_INFORMATION (0x0400) | PROCESS_VM_READ (0x0010)
+                let mut h = win32_ffi::OpenProcess(0x0400 | 0x0010, 0, target_pid);
                 if h == 0 {
-                    win32_ffi::OpenProcess(0x0400 | 0x0010 | 0x0040, 0, target_pid)
-                } else {
-                    h
+                    h = win32_ffi::OpenProcess(0x1000 | 0x0010, 0, target_pid);
                 }
+                if h == 0 {
+                    h = win32_ffi::OpenProcess(0x1F0FFF, 0, target_pid);
+                }
+                h
             };
 
             let mut write_dump_succeeded = false;
@@ -801,7 +947,11 @@ impl TelemetryEngine {
             if h_proc != 0 {
                 if let Ok(dump_file) = std::fs::File::create(&dump_path) {
                     let h_file = dump_file.as_raw_handle() as isize;
-                    let dump_type: u32 = 0x00000004 | 0x00001000 | 0x00000020;
+                    let dump_type: u32 = if full_memory {
+                        0x00000002 /* MiniDumpWithFullMemory */ | 0x00000004 | 0x00001000 | 0x00000020
+                    } else {
+                        0x00000004 /* MiniDumpWithHandleData */ | 0x00001000 /* MiniDumpWithThreadInfo */ | 0x00000020 /* MiniDumpWithUnloadedModules */ | 0x00000001
+                    };
                     let success = unsafe {
                         win32_ffi::MiniDumpWriteDump(
                             h_proc,
@@ -972,6 +1122,81 @@ impl TelemetryEngine {
                 error: None,
             })
         }
+    }
+
+    pub fn start_diagnostic_flight(&self, target_pid: u32) -> Result<String, String> {
+        let proc_name = {
+            let sys = self.sys.read();
+            sys.process(Pid::from_u32(target_pid))
+                .map(|p| p.name().to_string_lossy().to_string())
+                .unwrap_or_else(|| {
+                    let cache = self.static_proc_cache.read();
+                    cache.get(&target_pid).map(|(n, _, _)| n.clone()).unwrap_or_else(|| format!("process_{}", target_pid))
+                })
+        };
+        self.add_monitored_pid(target_pid);
+        let mut flights = self.active_flight_recordings.write();
+        flights.insert(target_pid, (Instant::now(), proc_name.clone(), Vec::new()));
+        Ok(format!("Diagnostic flight recording started for {} (PID {})", proc_name, target_pid))
+    }
+
+    pub fn stop_diagnostic_flight(&self, target_pid: u32) -> Result<crate::models::DiagnosticFlightPackage, String> {
+        let flight_data = {
+            let mut flights = self.active_flight_recordings.write();
+            flights.remove(&target_pid)
+        };
+        let (start_inst, proc_name, samples) = flight_data.ok_or_else(|| format!("No active diagnostic flight found for PID {}", target_pid))?;
+        let duration_secs = start_inst.elapsed().as_secs_f64();
+        let clean_name = proc_name.replace(|c: char| !c.is_alphanumeric() && c != '_' && c != '-', "_");
+        let flight_id = format!("flight_{}_{}_{}", clean_name, target_pid, Utc::now().format("%Y%m%d_%H%M%S"));
+
+        let peak_cpu = samples.iter().map(|s| s.cpu_total_pct).fold(0.0f32, f32::max);
+        let peak_rss = samples.iter().map(|s| s.memory_rss_bytes).max().unwrap_or(0);
+        let thread_cnt = samples.last().map(|s| s.thread_count as usize).unwrap_or(1);
+        let handle_cnt = samples.last().map(|s| s.handle_count).unwrap_or(0);
+
+        let mut indicators = Vec::new();
+        if peak_cpu > 80.0 {
+            indicators.push(format!("High CPU saturation detected: Peak {:.1}%", peak_cpu));
+        }
+        if peak_rss > 500 * 1024 * 1024 {
+            indicators.push(format!("Heavy Memory Footprint: Peak {:.1} MB", peak_rss as f64 / (1024.0 * 1024.0)));
+        }
+        if duration_secs >= 1.0 && samples.is_empty() {
+            indicators.push("Zero telemetry frames recorded - potential thread stall or thread suspend".to_string());
+        }
+
+        let dump_res = self.capture_process_dump(target_pid, false).ok();
+
+        let package = crate::models::DiagnosticFlightPackage {
+            flight_id: flight_id.clone(),
+            pid: target_pid,
+            process_name: proc_name,
+            start_time_iso: (Utc::now() - chrono::Duration::milliseconds((duration_secs * 1000.0) as i64)).to_rfc3339(),
+            end_time_iso: Utc::now().to_rfc3339(),
+            duration_seconds: duration_secs,
+            sample_count: samples.len(),
+            peak_cpu_pct: peak_cpu,
+            peak_rss_bytes: peak_rss,
+            thread_count: thread_cnt,
+            handle_count: handle_cnt,
+            freeze_indicators: indicators,
+            dump_result: dump_res,
+            samples,
+        };
+
+        let _ = std::fs::create_dir_all("dumps");
+        let flight_path = format!("dumps/{}.json", flight_id);
+        if let Ok(json_str) = serde_json::to_string_pretty(&package) {
+            let _ = std::fs::write(&flight_path, json_str);
+        }
+
+        Ok(package)
+    }
+
+    pub fn get_diagnostic_flight_status(&self, target_pid: u32) -> Option<(f64, usize)> {
+        let flights = self.active_flight_recordings.read();
+        flights.get(&target_pid).map(|(start, _, s)| (start.elapsed().as_secs_f64(), s.len()))
     }
 
     pub fn add_monitored_pid(&self, pid: u32) {
@@ -1344,6 +1569,9 @@ impl TelemetryEngine {
         let mut exe_path_buf = proc.exe().map(|p| p.to_path_buf()).unwrap_or_default();
 
         #[cfg(windows)]
+        let mut service_info: Option<(String, String)> = None;
+
+        #[cfg(windows)]
         if exe_path_buf.as_os_str().is_empty() {
             unsafe {
                 let handle = win32_ffi::OpenProcess(
@@ -1362,6 +1590,14 @@ impl TelemetryEngine {
                         }
                     }
                     win32_ffi::CloseHandle(handle);
+                }
+            }
+
+            // Fallback for Windows Services (like SignalForge.OpcDaService PID 7404)
+            if exe_path_buf.as_os_str().is_empty() {
+                if let Some((svc_name, disp_name, svc_path)) = resolve_windows_service_info(target_pid) {
+                    exe_path_buf = svc_path;
+                    service_info = Some((svc_name, disp_name));
                 }
             }
         }
@@ -1427,6 +1663,13 @@ impl TelemetryEngine {
         }
         let gpu = self.gpu_metrics.read();
         env_map.insert("GPU_STATUS".to_string(), format!("{:.1}% Util, {:.1} GB Dedicated VRAM", gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
+
+        #[cfg(windows)]
+        if let Some((ref svc_name, ref disp_name)) = service_info {
+            env_map.insert("WINDOWS_SERVICE_NAME".to_string(), svc_name.clone());
+            env_map.insert("WINDOWS_SERVICE_DISPLAY".to_string(), disp_name.clone());
+            env_map.insert("SERVICE_SECURITY_CONTEXT".to_string(), "NT AUTHORITY\\LocalSystem (Windows Background Service)".to_string());
+        }
 
         let friendly_name = resolve_friendly_app_name(&proc.name().to_string_lossy());
 
@@ -1598,33 +1841,54 @@ impl TelemetryEngine {
             let fg_pid = self.get_foreground_pid();
 
             // Sample live network throughput across Ethernet / Wi-Fi adapters every 5 ticks (500ms)
-            let (live_net_rx, live_net_tx) = {
+            let net_rates = {
                 let should_refresh_net = tick_counter % 5 == 1;
                 if should_refresh_net {
                     let mut net_guard = self.networks.write();
                     net_guard.refresh();
-                    let mut total_rx: u64 = 0;
-                    let mut total_tx: u64 = 0;
-                    for (_iface, data) in net_guard.iter() {
-                        total_rx += data.received();
-                        total_tx += data.transmitted();
+                    let mut cur_totals = NetworkTotals::default();
+                    for (iface, data) in net_guard.iter() {
+                        let rx = data.received();
+                        let tx = data.transmitted();
+                        let kind = classify_interface(iface);
+                        cur_totals.total_rx += rx;
+                        cur_totals.total_tx += tx;
+                        if kind == "wifi" {
+                            cur_totals.wifi_rx += rx;
+                            cur_totals.wifi_tx += tx;
+                        } else if kind == "ethernet" {
+                            cur_totals.eth_rx += rx;
+                            cur_totals.eth_tx += tx;
+                        }
                     }
                     let mut state = self.net_metrics.write();
                     let now = Instant::now();
                     let elapsed = now.duration_since(state.0).as_secs_f64();
                     if elapsed >= 0.4 {
-                        let rx_delta = total_rx.saturating_sub(state.1);
-                        let tx_delta = total_tx.saturating_sub(state.2);
-                        let new_rx_rate = if elapsed > 0.0 { (rx_delta as f64 / elapsed) as u64 } else { 0 };
-                        let new_tx_rate = if elapsed > 0.0 { (tx_delta as f64 / elapsed) as u64 } else { 0 };
-                        *state = (now, total_rx, total_tx, new_rx_rate, new_tx_rate);
-                        (new_rx_rate, new_tx_rate)
+                        let prev = state.1;
+                        let rx_rate = if elapsed > 0.0 { (cur_totals.total_rx.saturating_sub(prev.total_rx) as f64 / elapsed) as u64 } else { 0 };
+                        let tx_rate = if elapsed > 0.0 { (cur_totals.total_tx.saturating_sub(prev.total_tx) as f64 / elapsed) as u64 } else { 0 };
+                        let eth_rx_rate = if elapsed > 0.0 { (cur_totals.eth_rx.saturating_sub(prev.eth_rx) as f64 / elapsed) as u64 } else { 0 };
+                        let eth_tx_rate = if elapsed > 0.0 { (cur_totals.eth_tx.saturating_sub(prev.eth_tx) as f64 / elapsed) as u64 } else { 0 };
+                        let wifi_rx_rate = if elapsed > 0.0 { (cur_totals.wifi_rx.saturating_sub(prev.wifi_rx) as f64 / elapsed) as u64 } else { 0 };
+                        let wifi_tx_rate = if elapsed > 0.0 { (cur_totals.wifi_tx.saturating_sub(prev.wifi_tx) as f64 / elapsed) as u64 } else { 0 };
+
+                        let new_rates = LiveNetRates {
+                            total_rx: rx_rate,
+                            total_tx: tx_rate,
+                            eth_rx: eth_rx_rate,
+                            eth_tx: eth_tx_rate,
+                            wifi_rx: wifi_rx_rate,
+                            wifi_tx: wifi_tx_rate,
+                        };
+                        *state = (now, cur_totals, new_rates);
+                        new_rates
                     } else {
-                        (state.3, state.4)
+                        state.2
                     }
                 } else {
                     let state = self.net_metrics.read();
-                    (state.3, state.4)
+                    state.2
                 }
             };
 
@@ -1664,8 +1928,14 @@ impl TelemetryEngine {
                         page_faults_per_sec: 0,
                         disk_read_bytes_sec: 0,
                         disk_write_bytes_sec: 0,
-                        net_recv_bytes_sec: live_net_rx,
-                        net_sent_bytes_sec: live_net_tx,
+                        net_recv_bytes_sec: net_rates.total_rx,
+                        net_sent_bytes_sec: net_rates.total_tx,
+                        net_eth_recv_bytes_sec: net_rates.eth_rx,
+                        net_eth_sent_bytes_sec: net_rates.eth_tx,
+                        net_wifi_recv_bytes_sec: net_rates.wifi_rx,
+                        net_wifi_sent_bytes_sec: net_rates.wifi_tx,
+                        self_memory_rss_bytes: used_mem,
+                        tree_process_count: sys.processes().len() as u32,
                         gpu_util_pct: live_gpu_util,
                         gpu_mem_bytes: live_gpu_mem,
                         thread_count: thread_count,
@@ -1697,6 +1967,9 @@ impl TelemetryEngine {
                         }
                     }
 
+                    let self_rss = sys.process(Pid::from_u32(target_pid)).map(|p| p.memory()).unwrap_or(0);
+                    let tree_proc_count = tree_pids.len() as u32;
+
                     let total_threads = *cached_tree_threads.get(&target_pid).unwrap_or(&1);
                     let commit_cached = *cached_tree_commit.get(&target_pid).unwrap_or(&0);
                     let total_commit = if commit_cached > 0 { commit_cached } else { total_rss };
@@ -1718,14 +1991,27 @@ impl TelemetryEngine {
                         page_faults_per_sec: 0,
                         disk_read_bytes_sec: total_disk_read,
                         disk_write_bytes_sec: total_disk_write,
-                        net_recv_bytes_sec: live_net_rx,
-                        net_sent_bytes_sec: live_net_tx,
+                        net_recv_bytes_sec: net_rates.total_rx,
+                        net_sent_bytes_sec: net_rates.total_tx,
+                        net_eth_recv_bytes_sec: net_rates.eth_rx,
+                        net_eth_sent_bytes_sec: net_rates.eth_tx,
+                        net_wifi_recv_bytes_sec: net_rates.wifi_rx,
+                        net_wifi_sent_bytes_sec: net_rates.wifi_tx,
+                        self_memory_rss_bytes: self_rss,
+                        tree_process_count: tree_proc_count,
                         gpu_util_pct: live_gpu_util,
                         gpu_mem_bytes: live_gpu_mem,
                         thread_count: total_threads,
                         handle_count: total_handles,
                     }
                 };
+
+                {
+                    let mut flights = self.active_flight_recordings.write();
+                    if let Some((_, _, ref mut flight_samples)) = flights.get_mut(&target_pid) {
+                        flight_samples.push(sample.clone());
+                    }
+                }
 
                 {
                     let mut hist = self.live_sample_history.write();

@@ -13,7 +13,8 @@ yarn-error.log*
 # Installer Outputs
 /dist-installer/
 /dist-portable/
-/dumps/
+dumps/
+**/dumps/
 /backend/dist/
 
 # SQLite database & temporary files

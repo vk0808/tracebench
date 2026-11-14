@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { DetailedProcessStack, ProcessDumpResult } from '../types';
-import { fetchProcessStack, captureProcessDump } from '../api';
+import { fetchProcessStack, captureProcessDump, startDiagnosticFlight, stopDiagnosticFlight } from '../api';
 import { AppIcon } from './AppIcon';
 import { DumpInspectorModal } from './DumpInspectorModal';
 import {
   ArrowLeft,
   Play,
+  Square,
   Activity,
   Layers,
   Cpu,
@@ -21,6 +22,7 @@ import {
   Camera,
   Radio,
   Wifi,
+  ChevronDown,
 } from 'lucide-react';
 
 interface ProcessDetailsViewProps {
@@ -45,6 +47,62 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
   const [envFilter, setEnvFilter] = useState('');
   const [dumping, setDumping] = useState(false);
   const [activeDumpResult, setActiveDumpResult] = useState<ProcessDumpResult | null>(null);
+  const [isRecordingFlight, setIsRecordingFlight] = useState(false);
+  const [flightElapsedSec, setFlightElapsedSec] = useState(0);
+  const [showDumpMenu, setShowDumpMenu] = useState(false);
+
+  useEffect(() => {
+    let timer: any = null;
+    if (isRecordingFlight) {
+      timer = setInterval(() => {
+        setFlightElapsedSec((prev) => prev + 1);
+      }, 1000);
+    } else {
+      setFlightElapsedSec(0);
+    }
+    return () => {
+      if (timer) clearInterval(timer);
+    };
+  }, [isRecordingFlight]);
+
+  const handleToggleFlight = async () => {
+    if (!stack) return;
+    if (!isRecordingFlight) {
+      try {
+        await startDiagnosticFlight(stack.pid);
+        setIsRecordingFlight(true);
+      } catch (e: any) {
+        alert(e.message || 'Failed to start diagnostic flight recording');
+      }
+    } else {
+      try {
+        const pkg = await stopDiagnosticFlight(stack.pid);
+        setIsRecordingFlight(false);
+        if (pkg.dump_result) {
+          setActiveDumpResult(pkg.dump_result);
+        } else {
+          alert(`Diagnostic flight recorded (${pkg.sample_count} samples over ${pkg.duration_seconds.toFixed(1)}s). Saved to dumps/${pkg.flight_id}.json`);
+        }
+      } catch (e: any) {
+        alert(e.message || 'Failed to stop diagnostic flight');
+        setIsRecordingFlight(false);
+      }
+    }
+  };
+
+  const handleCaptureDump = async (full: boolean = false) => {
+    if (!stack) return;
+    setDumping(true);
+    setShowDumpMenu(false);
+    try {
+      const dump = await captureProcessDump(stack.pid, full);
+      setActiveDumpResult(dump);
+    } catch (e: any) {
+      alert(e.message || 'Failed to capture memory dump');
+    } finally {
+      setDumping(false);
+    }
+  };
 
   useEffect(() => {
     setLoading(true);
@@ -143,6 +201,11 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
                   BACKGROUND
                 </span>
               )}
+              {stack.environment_summary?.WINDOWS_SERVICE_NAME && (
+                <span className="text-[10px] bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-400 border border-purple-200 dark:border-purple-800 px-2 py-0.5 rounded-full font-bold">
+                  SERVICE: {stack.environment_summary.WINDOWS_SERVICE_NAME}
+                </span>
+              )}
             </div>
             <p className="text-xs font-mono text-slate-400 truncate max-w-xl mt-0.5">
               {stack.executable_path}
@@ -159,25 +222,70 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
             <Activity size={14} className="text-blue-500" />
             <span>Stream Live in Telemetry</span>
           </button>
+
+          {/* Diagnostic Flight Recording (Start/Stop for Freezing/Blocking) */}
           <button
-            onClick={async () => {
-              setDumping(true);
-              try {
-                const dump = await captureProcessDump(stack.pid);
-                setActiveDumpResult(dump);
-              } catch (e: any) {
-                alert(e.message || 'Failed to capture memory dump');
-              } finally {
-                setDumping(false);
-              }
-            }}
-            disabled={dumping}
-            className="flex items-center gap-1.5 bg-purple-50 dark:bg-purple-950/70 hover:bg-purple-100 dark:hover:bg-purple-900/80 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-bold px-3.5 py-2 rounded-xl transition cursor-pointer shadow-xs"
-            title="Capture Diagnostic Minidump (.dmp) with thread callstacks and loaded modules"
+            onClick={handleToggleFlight}
+            className={`flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-xl transition cursor-pointer shadow-xs ${
+              isRecordingFlight
+                ? 'bg-rose-600 hover:bg-rose-700 text-white animate-pulse'
+                : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/80 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+            }`}
+            title="Record 100ms thread states, handle changes, and CPU delta during app freezing or blocking"
           >
-            <Camera size={14} className={dumping ? 'animate-spin' : ''} />
-            <span>{dumping ? 'Capturing Dump...' : 'Diagnostic Dump (.dmp)'}</span>
+            {isRecordingFlight ? (
+              <>
+                <Square size={14} fill="currentColor" />
+                <span>Stop Diagnostic Flight ({flightElapsedSec}s)</span>
+              </>
+            ) : (
+              <>
+                <Play size={14} fill="currentColor" className="text-amber-500" />
+                <span>Start Diagnostic Flight</span>
+              </>
+            )}
           </button>
+
+          {/* Memory Dump Capture (Mini & Full) */}
+          <div className="relative inline-flex items-center">
+            <button
+              onClick={() => handleCaptureDump(false)}
+              disabled={dumping}
+              className="flex items-center gap-1.5 bg-purple-50 dark:bg-purple-950/70 hover:bg-purple-100 dark:hover:bg-purple-900/80 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-bold px-3 py-2 rounded-l-xl transition cursor-pointer shadow-xs border-r-0"
+              title="Capture Diagnostic Minidump (.dmp) with thread callstacks and loaded modules"
+            >
+              <Camera size={14} className={dumping ? 'animate-spin' : ''} />
+              <span>{dumping ? 'Dumping...' : 'Dump (.dmp)'}</span>
+            </button>
+            <button
+              onClick={() => setShowDumpMenu(!showDumpMenu)}
+              disabled={dumping}
+              className="bg-purple-50 dark:bg-purple-950/70 hover:bg-purple-100 dark:hover:bg-purple-900/80 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-bold px-1.5 py-2 rounded-r-xl transition cursor-pointer shadow-xs"
+              title="Select Dump Type (Mini vs Full Memory)"
+            >
+              <ChevronDown size={14} />
+            </button>
+
+            {showDumpMenu && (
+              <div className="absolute right-0 top-full mt-1.5 z-50 w-52 bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl p-1.5 text-xs font-mono animate-in fade-in zoom-in-95">
+                <button
+                  onClick={() => handleCaptureDump(false)}
+                  className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition text-slate-800 dark:text-slate-200"
+                >
+                  <div className="font-bold">Standard Minidump</div>
+                  <div className="text-[10px] text-slate-400">Thread stacks, modules, handles</div>
+                </button>
+                <button
+                  onClick={() => handleCaptureDump(true)}
+                  className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition text-purple-600 dark:text-purple-400"
+                >
+                  <div className="font-bold">Full Memory Dump (.dmp)</div>
+                  <div className="text-[10px] text-slate-400">Complete raw virtual memory pages</div>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             onClick={() => onRequestRecord(stack.pid, stack.name)}
             className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition shadow-xs active:scale-95 cursor-pointer"
@@ -290,6 +398,25 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Windows Service Specifics */}
+            {stack.environment_summary?.WINDOWS_SERVICE_NAME && (
+              <div className="p-3.5 bg-purple-500/10 border border-purple-500/20 rounded-xl text-xs font-mono text-purple-300 space-y-1">
+                <div className="font-bold flex items-center gap-1.5 text-purple-400">
+                  <ShieldCheck size={14} />
+                  <span>Windows Background Service Detected</span>
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  Service Name: <strong className="text-white">{stack.environment_summary.WINDOWS_SERVICE_NAME}</strong>
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  Display: <strong className="text-white">{stack.environment_summary.WINDOWS_SERVICE_DISPLAY}</strong>
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Security Context: {stack.environment_summary.SERVICE_SECURITY_CONTEXT || 'LocalSystem'}
+                </div>
+              </div>
+            )}
 
             {/* Window Title */}
             {stack.window_title && (

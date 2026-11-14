@@ -31,6 +31,12 @@ export interface TelemetrySample {
   disk_write_bytes_sec: number;
   net_recv_bytes_sec: number;
   net_sent_bytes_sec: number;
+  net_eth_recv_bytes_sec?: number;
+  net_eth_sent_bytes_sec?: number;
+  net_wifi_recv_bytes_sec?: number;
+  net_wifi_sent_bytes_sec?: number;
+  self_memory_rss_bytes?: number;
+  tree_process_count?: number;
   gpu_util_pct?: number;
   gpu_mem_bytes?: number;
   thread_count: number;
@@ -153,6 +159,23 @@ export interface GpuAdapterInfo {
   name: string;
   util_pct: number;
   dedicated_mem_bytes: number;
+}
+
+export interface DiagnosticFlightPackage {
+  flight_id: string;
+  pid: number;
+  process_name: string;
+  start_time_iso: string;
+  end_time_iso: string;
+  duration_seconds: number;
+  sample_count: number;
+  peak_cpu_pct: number;
+  peak_rss_bytes: number;
+  thread_count: number;
+  handle_count: number;
+  freeze_indicators: string[];
+  dump_result?: ProcessDumpResult;
+  samples: TelemetrySample[];
 }
 
 export interface HardwareSystemInfo {

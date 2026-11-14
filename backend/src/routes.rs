@@ -35,6 +35,9 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         .route("/api/sessions/:id/annotations", post(add_annotation).get(get_annotations))
         .route("/api/compare", get(compare_endpoint))
         .route("/api/process/:pid/dump", post(capture_process_dump_handler))
+        .route("/api/process/:pid/flight/start", post(start_diagnostic_flight_handler))
+        .route("/api/process/:pid/flight/stop", post(stop_diagnostic_flight_handler))
+        .route("/api/process/:pid/flight/status", get(get_diagnostic_flight_status_handler))
         .route("/api/dumps", get(list_dumps_handler))
         .route("/api/dumps/:filename/download", get(download_dump_handler))
         .route("/api/system/hardware", get(get_hardware_system_info_handler))
@@ -349,13 +352,54 @@ async fn handle_socket(mut socket: WebSocket, engine: Arc<TelemetryEngine>) {
     }
 }
 
+#[derive(Deserialize)]
+struct DumpQuery {
+    #[serde(default)]
+    full: bool,
+}
+
 async fn capture_process_dump_handler(
     State(engine): State<Arc<TelemetryEngine>>,
     Path(pid): Path<u32>,
+    Query(query): Query<DumpQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    match engine.capture_process_dump(pid) {
+    match engine.capture_process_dump(pid, query.full) {
         Ok(result) => Ok(Json(serde_json::to_value(result).unwrap())),
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
+}
+
+async fn start_diagnostic_flight_handler(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(pid): Path<u32>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.start_diagnostic_flight(pid) {
+        Ok(msg) => Ok(Json(serde_json::json!({ "success": true, "message": msg }))),
+        Err(e) => Err((StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+async fn stop_diagnostic_flight_handler(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(pid): Path<u32>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.stop_diagnostic_flight(pid) {
+        Ok(pkg) => Ok(Json(serde_json::to_value(pkg).unwrap())),
+        Err(e) => Err((StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+async fn get_diagnostic_flight_status_handler(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(pid): Path<u32>,
+) -> Json<serde_json::Value> {
+    match engine.get_diagnostic_flight_status(pid) {
+        Some((elapsed, count)) => Json(serde_json::json!({
+            "recording": true,
+            "elapsed_seconds": elapsed,
+            "samples_collected": count,
+        })),
+        None => Json(serde_json::json!({ "recording": false })),
     }
 }
 

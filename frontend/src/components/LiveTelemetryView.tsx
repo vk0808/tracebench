@@ -440,15 +440,15 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             <Activity size={13} className="text-cyan-500" />
             <span className="text-[10px] uppercase font-bold text-slate-400">Ethernet:</span>
             <span className="font-bold text-slate-800 dark:text-slate-200">
-              ↓ {formatBytesRate(ethernetThroughput.rx)}  ↑ {formatBytesRate(ethernetThroughput.tx)}
+              ↓ {formatBytesRate(activeSample?.net_eth_recv_bytes_sec ?? ethernetThroughput.rx)}  ↑ {formatBytesRate(activeSample?.net_eth_sent_bytes_sec ?? ethernetThroughput.tx)}
             </span>
           </div>
 
           <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5 rounded-xl">
-            <Wifi size={13} className="text-blue-500" />
+            <Wifi size={13} className="text-amber-500" />
             <span className="text-[10px] uppercase font-bold text-slate-400">Wi-Fi:</span>
             <span className="font-bold text-slate-800 dark:text-slate-200">
-              ↓ {formatBytesRate(wifiThroughput.rx > 0 ? wifiThroughput.rx : (activeSample?.net_recv_bytes_sec || 0))}  ↑ {formatBytesRate(wifiThroughput.tx > 0 ? wifiThroughput.tx : (activeSample?.net_sent_bytes_sec || 0))}
+              ↓ {formatBytesRate(activeSample?.net_wifi_recv_bytes_sec ?? (wifiThroughput.rx > 0 ? wifiThroughput.rx : (activeSample?.net_recv_bytes_sec || 0)))}  ↑ {formatBytesRate(activeSample?.net_wifi_sent_bytes_sec ?? (wifiThroughput.tx > 0 ? wifiThroughput.tx : (activeSample?.net_sent_bytes_sec || 0)))}
             </span>
           </div>
 
@@ -467,6 +467,24 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           Continuous 100ms Telemetry Stream &bull; Low-Overhead Native FFI
         </span>
       </div>
+
+      {/* Historical Inspection Notice (Appears when hovering charts) */}
+      {hoveredTimeIndex !== null && hoveredTimeIndex < visibleSamples.length && (
+        <div className="flex items-center justify-between bg-blue-500/10 border border-blue-500/30 text-blue-400 px-4 py-2.5 rounded-2xl text-xs font-mono shadow-xs animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
+            <span>
+              Inspecting historical point: <strong className="text-white">{labels[hoveredTimeIndex]}</strong> &bull; CPU: <strong className="text-cyan-400">{formatCpu(visibleSamples[hoveredTimeIndex].cpu_total_pct)}</strong> &bull; RSS: <strong className="text-indigo-400">{formatBytes(visibleSamples[hoveredTimeIndex].memory_rss_bytes)}</strong>
+            </span>
+          </div>
+          <button
+            onClick={() => setHoveredTimeIndex(null)}
+            className="bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-3 py-1 rounded-xl transition cursor-pointer active:scale-95"
+          >
+            Resume Live
+          </button>
+        </div>
+      )}
 
       {/* Primary KPI Strip: 4 High-Precision Metrics Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -496,7 +514,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           </div>
         </div>
 
-        {/* Memory Card */}
+        {/* Memory Card (Self vs Tree Aggregation) */}
         <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
@@ -509,18 +527,24 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-extrabold text-indigo-600 dark:text-indigo-400 font-mono tracking-tight">
               {activeSample
-                ? formatBytes(activeSample.memory_rss_bytes)
+                ? (activeSample.self_memory_rss_bytes && activeSample.self_memory_rss_bytes > 0 && selectedPid !== 0
+                    ? formatBytes(activeSample.self_memory_rss_bytes)
+                    : formatBytes(activeSample.memory_rss_bytes))
                 : formatMemoryMb(stats.currentRssMb)}
             </span>
             <span className="text-xs text-slate-400 font-mono">
               Peak {formatMemoryMb(stats.peakRssMb)}
             </span>
           </div>
-          <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-1 truncate">
-            <span>Commit: </span>
-            <span className="font-semibold text-slate-700 dark:text-slate-300">
-              {activeSample ? formatBytes(activeSample.memory_vsz_bytes) : '—'}
-            </span>
+          <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center justify-between gap-1 truncate">
+            {selectedPid !== 0 && activeSample?.tree_process_count && activeSample.tree_process_count > 1 ? (
+              <span className="text-indigo-500 dark:text-indigo-400 font-semibold" title="Combined tree Working Set across all family processes">
+                Aggregated Tree: {formatBytes(activeSample.memory_rss_bytes)} ({activeSample.tree_process_count} procs)
+              </span>
+            ) : (
+              <span>Commit: <span className="font-semibold text-slate-700 dark:text-slate-300">{activeSample ? formatBytes(activeSample.memory_vsz_bytes) : '—'}</span></span>
+            )}
+            <span className="text-[10px] text-slate-400">Self vs Tree</span>
           </div>
         </div>
 
@@ -808,76 +832,72 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           isDarkTheme={isDarkTheme}
         />
 
-        {/* 5. Network Throughput (Ethernet / Wi-Fi) */}
+        {/* 5. Ethernet Network Throughput (Dedicated Graph) */}
         <MetricCard
-          title={
-            netFilter === 'ETHERNET'
-              ? 'Ethernet Network Throughput'
-              : netFilter === 'WIFI'
-              ? 'Wi-Fi Network Throughput'
-              : netFilter !== 'ALL'
-              ? `${netFilter} Throughput`
-              : 'Network Throughput (Ethernet & Wi-Fi)'
-          }
+          title="Ethernet Network Throughput"
           labels={labels}
           currentValue={
             activeSample
-              ? `↓ ${formatBytesRate(
-                  netFilter === 'ETHERNET'
-                    ? ethernetThroughput.rx
-                    : netFilter === 'WIFI'
-                    ? (wifiThroughput.rx > 0 ? wifiThroughput.rx : activeSample.net_recv_bytes_sec || 0)
-                    : activeSample.net_recv_bytes_sec || 0
-                )} | ↑ ${formatBytesRate(
-                  netFilter === 'ETHERNET'
-                    ? ethernetThroughput.tx
-                    : netFilter === 'WIFI'
-                    ? (wifiThroughput.tx > 0 ? wifiThroughput.tx : activeSample.net_sent_bytes_sec || 0)
-                    : activeSample.net_sent_bytes_sec || 0
-                )}`
+              ? `↓ ${formatBytesRate(activeSample.net_eth_recv_bytes_sec ?? ethernetThroughput.rx)} | ↑ ${formatBytesRate(activeSample.net_eth_sent_bytes_sec ?? ethernetThroughput.tx)}`
               : '0 B/s'
           }
           unit="bytesRate"
-          selector={
-            <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-0.5 px-2 rounded-xl border border-slate-200/80 dark:border-slate-800 text-[11px] font-mono">
-              <Filter size={11} className="text-slate-400" />
-              <select
-                value={netFilter}
-                onChange={(e) => setNetFilter(e.target.value)}
-                className="bg-transparent text-slate-700 dark:text-slate-300 font-semibold cursor-pointer outline-none text-[11px]"
-              >
-                <option value="ALL">All Interfaces</option>
-                <option value="ETHERNET">All Ethernet</option>
-                <option value="WIFI">All Wi-Fi</option>
-                {hardwareInfo?.network_interfaces.map((iface) => (
-                  <option key={iface.name} value={iface.name}>
-                    {iface.name} ({iface.interface_type || 'adapter'})
-                  </option>
-                ))}
-              </select>
-            </div>
-          }
           datasets={[
             {
-              label: 'Download (RX)',
-              data: visibleSamples.map((s) => s.net_recv_bytes_sec || 0),
-              borderColor: colors.netRecv,
-              backgroundColor: colors.netRecvFill,
+              label: 'Ethernet RX (Down)',
+              data: visibleSamples.map((s) => s.net_eth_recv_bytes_sec ?? (s.net_recv_bytes_sec || 0)),
+              borderColor: '#06b6d4',
+              backgroundColor: 'rgba(6, 182, 212, 0.08)',
               fill: true,
               borderWidth: 2,
             },
             {
-              label: 'Upload (TX)',
-              data: visibleSamples.map((s) => s.net_sent_bytes_sec || 0),
-              borderColor: colors.netSent,
+              label: 'Ethernet TX (Up)',
+              data: visibleSamples.map((s) => s.net_eth_sent_bytes_sec ?? (s.net_sent_bytes_sec || 0)),
+              borderColor: '#0284c7',
               fill: false,
               borderWidth: 2,
             },
           ]}
           onHoverTimeIndex={setHoveredTimeIndex}
-          isMaximized={maximizedCard === 'network'}
+          isMaximized={maximizedCard === 'ethernet'}
           onToggleMaximize={() =>
-            setMaximizedCard(maximizedCard === 'network' ? null : 'network')
+            setMaximizedCard(maximizedCard === 'ethernet' ? null : 'ethernet')
+          }
+          isDarkTheme={isDarkTheme}
+        />
+
+        {/* 6. Wi-Fi Network Throughput (Dedicated Graph) */}
+        <MetricCard
+          title="Wi-Fi Network Throughput"
+          labels={labels}
+          currentValue={
+            activeSample
+              ? `↓ ${formatBytesRate(activeSample.net_wifi_recv_bytes_sec ?? (wifiThroughput.rx > 0 ? wifiThroughput.rx : (activeSample.net_recv_bytes_sec || 0)))} | ↑ ${formatBytesRate(activeSample.net_wifi_sent_bytes_sec ?? (wifiThroughput.tx > 0 ? wifiThroughput.tx : (activeSample.net_sent_bytes_sec || 0)))}`
+              : '0 B/s'
+          }
+          unit="bytesRate"
+          datasets={[
+            {
+              label: 'Wi-Fi RX (Down)',
+              data: visibleSamples.map((s) => s.net_wifi_recv_bytes_sec ?? (s.net_recv_bytes_sec || 0)),
+              borderColor: '#f59e0b',
+              backgroundColor: 'rgba(245, 158, 11, 0.08)',
+              fill: true,
+              borderWidth: 2,
+            },
+            {
+              label: 'Wi-Fi TX (Up)',
+              data: visibleSamples.map((s) => s.net_wifi_sent_bytes_sec ?? (s.net_sent_bytes_sec || 0)),
+              borderColor: '#ea580c',
+              fill: false,
+              borderWidth: 2,
+            },
+          ]}
+          onHoverTimeIndex={setHoveredTimeIndex}
+          isMaximized={maximizedCard === 'wifi'}
+          onToggleMaximize={() =>
+            setMaximizedCard(maximizedCard === 'wifi' ? null : 'wifi')
           }
           isDarkTheme={isDarkTheme}
         />
