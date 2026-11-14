@@ -52,6 +52,11 @@ mkdir -p "$BUILD_ROOT/usr/lib/tracebench"
 mkdir -p "$BUILD_ROOT/usr/share/applications"
 mkdir -p "$BUILD_ROOT/usr/share/icons/hicolor/scalable/apps"
 
+# Ensure cargo and node are in PATH if installed in user profile
+if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/bin/cargo" ]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
 # 1. Build frontend assets if not already built
 echo "[1/4] Ensuring frontend assets are compiled..."
 cd "$PROJECT_ROOT/frontend"
@@ -117,3 +122,4 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 else
     echo "[INFO] dpkg-deb not present in current environment. Package structure staged at: $BUILD_ROOT"
 fi
+

@@ -72,15 +72,27 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
 
   if (error || !stack) {
     return (
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 shadow-xs text-center space-y-4">
-        <p className="text-sm text-rose-500 font-semibold">{error || 'Process not found'}</p>
-        <button
-          onClick={onBack}
-          className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition shadow-xs"
-        >
-          <ArrowLeft size={14} />
-          <span>Back to Process Explorer</span>
-        </button>
+      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-10 shadow-xs max-w-xl mx-auto my-12 text-center space-y-5 animate-in fade-in">
+        <div className="w-14 h-14 rounded-2xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800/80 mx-auto flex items-center justify-center shadow-xs">
+          <Activity size={24} />
+        </div>
+        <div className="space-y-1.5">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            Process Not Found or Terminated
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+            PID {pid} has exited or is no longer running on this system.
+          </p>
+        </div>
+        <div className="flex items-center justify-center gap-3 pt-2">
+          <button
+            onClick={onBack}
+            className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition cursor-pointer shadow-xs active:scale-95"
+          >
+            <ArrowLeft size={14} />
+            <span>Return to Process Explorer</span>
+          </button>
+        </div>
       </div>
     );
   }

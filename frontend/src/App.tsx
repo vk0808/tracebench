@@ -408,10 +408,14 @@ export const App: React.FC = () => {
         </div>
 
         <div style={{ display: activeTab === 'process_details' ? 'block' : 'none' }}>
-          {detailsPid !== null && (
+          {detailsPid !== null ? (
             <ProcessDetailsView
               pid={detailsPid}
-              onBack={() => setActiveTab('explorer')}
+              onBack={() => {
+                setDetailsPid(null);
+                localStorage.removeItem('tb_details_pid');
+                setActiveTab('explorer');
+              }}
               onStreamLive={(pid) => {
                 handleSelectTargetPid(pid);
                 setActiveTab('telemetry');
@@ -419,6 +423,21 @@ export const App: React.FC = () => {
               onRequestRecord={(pid, name) => handleRequestStartRecord(pid, name)}
               isDarkTheme={isDark}
             />
+          ) : (
+            <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-10 shadow-xs max-w-xl mx-auto my-12 text-center space-y-4">
+              <h2 className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                No Process Selected for Inspection
+              </h2>
+              <p className="text-xs text-slate-500">
+                Select an active process from the Process Explorer to inspect its hierarchy and environment.
+              </p>
+              <button
+                onClick={() => setActiveTab('explorer')}
+                className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition cursor-pointer shadow-xs"
+              >
+                Go to Process Explorer
+              </button>
+            </div>
           )}
         </div>
 

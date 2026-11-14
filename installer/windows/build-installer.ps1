@@ -66,3 +66,4 @@ if (Test-Path $InstallerPath) {
 } else {
     throw "Installer binary was not generated."
 }
+
