@@ -123,6 +123,16 @@ export async function fetchSessionDetails(sessionId: string): Promise<BenchmarkS
   return data.session;
 }
 
+export async function deleteSession(sessionId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/sessions/${sessionId}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(err || 'Failed to delete benchmark session');
+  }
+}
+
 export async function fetchSessionSamples(
   sessionId: string,
   params?: { start_ms?: number; end_ms?: number; downsample?: number }

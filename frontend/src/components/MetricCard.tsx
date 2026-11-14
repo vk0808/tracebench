@@ -52,6 +52,7 @@ interface MetricCardProps {
   onHoverTimeIndex?: (index: number | null) => void;
   isDarkTheme?: boolean;
   heightClass?: string;
+  selector?: React.ReactNode;
 }
 
 const MetricCardComponent: React.FC<MetricCardProps> = ({
@@ -67,6 +68,7 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
   onHoverTimeIndex,
   isDarkTheme = true,
   heightClass = 'h-[320px]',
+  selector,
 }) => {
   const chartRef = useRef<ChartJS<'line'> | null>(null);
   const [zoomFactor, setZoomFactor] = useState<number>(1.0);
@@ -257,8 +259,10 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
           )}
         </div>
 
-        {/* Chart Actions */}
-        <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800">
+        {/* Header Right: Optional Dropdown Selector & Chart Actions */}
+        <div className="flex items-center gap-2">
+          {selector}
+          <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800">
           {zoomFactor > 1.0 && (
             <span className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-800">
               {zoomFactor}x
@@ -298,6 +302,7 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
           )}
         </div>
       </div>
+    </div>
 
       {/* Chart Canvas */}
       <div className="flex-1 w-full min-h-0 relative">

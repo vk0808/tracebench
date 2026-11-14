@@ -27,11 +27,15 @@ import {
   Wifi,
   Radio,
   Tv,
+  History,
+  Filter,
 } from 'lucide-react';
 import { addSessionAnnotation, fetchHardwareInfo } from '../api';
 
 interface LiveTelemetryViewProps {
   activeSession: BenchmarkSession | null;
+  replaySession?: { session: BenchmarkSession; samples: TelemetrySample[] } | null;
+  onExitReplay?: () => void;
   samples: TelemetrySample[];
   processes: ProcessInfo[];
   selectedPid: number;
@@ -44,6 +48,8 @@ interface LiveTelemetryViewProps {
 
 export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   activeSession,
+  replaySession,
+  onExitReplay,
   samples,
   processes,
   selectedPid,
@@ -82,14 +88,46 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   const [maximizedCard, setMaximizedCard] = useState<string | null>(null);
   const [annotationText, setAnnotationText] = useState('');
   const [hardwareInfo, setHardwareInfo] = useState<HardwareSystemInfo | null>(null);
+  const [netFilter, setNetFilter] = useState<string>('ALL');
+  const [gpuFilter, setGpuFilter] = useState<string>('ALL');
 
   useEffect(() => {
     fetchHardwareInfo().then(setHardwareInfo).catch(() => {});
     const interval = setInterval(() => {
       fetchHardwareInfo().then(setHardwareInfo).catch(() => {});
-    }, 4000);
+    }, 3000);
     return () => clearInterval(interval);
   }, []);
+
+  const ethernetThroughput = useMemo(() => {
+    if (!hardwareInfo?.network_interfaces) return { rx: 0, tx: 0 };
+    let rx = 0;
+    let tx = 0;
+    for (const iface of hardwareInfo.network_interfaces) {
+      const type = (iface.interface_type || '').toLowerCase();
+      const name = iface.name.toLowerCase();
+      if (type === 'ethernet' || (!type && (name.includes('ethernet') || name.includes('eth')))) {
+        rx += iface.current_recv_bytes_sec || 0;
+        tx += iface.current_sent_bytes_sec || 0;
+      }
+    }
+    return { rx, tx };
+  }, [hardwareInfo]);
+
+  const wifiThroughput = useMemo(() => {
+    if (!hardwareInfo?.network_interfaces) return { rx: 0, tx: 0 };
+    let rx = 0;
+    let tx = 0;
+    for (const iface of hardwareInfo.network_interfaces) {
+      const type = (iface.interface_type || '').toLowerCase();
+      const name = iface.name.toLowerCase();
+      if (type === 'wifi' || (!type && (name.includes('wi-fi') || name.includes('wifi') || name.includes('wlan')))) {
+        rx += iface.current_recv_bytes_sec || 0;
+        tx += iface.current_sent_bytes_sec || 0;
+      }
+    }
+    return { rx, tx };
+  }, [hardwareInfo]);
 
   // Target Selector Dropdown / Search Modal State
   const [showPicker, setShowPicker] = useState(false);
@@ -106,11 +144,12 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   }, [samples.length, pointsNeeded]);
 
   const currentTargetName = useMemo(() => {
+    if (replaySession) return replaySession.session.app_name;
     if (activeSession) return activeSession.app_name;
     if (selectedPid === 0) return 'Entire System (Operating System)';
     const p = processes.find((proc) => proc.pid === selectedPid);
     return p ? p.name : `Process #${selectedPid}`;
-  }, [activeSession, selectedPid, processes]);
+  }, [replaySession, activeSession, selectedPid, processes]);
 
   const visibleSamples = useMemo(() => {
     if (samples.length === 0) return [];
@@ -126,10 +165,20 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
     }
   }, [samples, pointsNeeded, isLiveTail, sliderOffsetIndex, maxSliderOffset]);
 
-  // Exact Wall-Clock Time of Day formatting (e.g. 14:26:15)
+  // Exact Wall-Clock Time of Day formatting (e.g. 14:26:15), using true recorded time during replay
   const labels = useMemo(() => {
+    if (visibleSamples.length === 0) return [];
+    if (replaySession) {
+      const baseMs = new Date(replaySession.session.start_time_iso).getTime();
+      return visibleSamples.map((s) => {
+        const d = new Date(baseMs + s.timestamp_ms);
+        const h = d.getHours().toString().padStart(2, '0');
+        const m = d.getMinutes().toString().padStart(2, '0');
+        const sec = d.getSeconds().toString().padStart(2, '0');
+        return `${h}:${m}:${sec}`;
+      });
+    }
     return visibleSamples.map((s, idx) => {
-      // Wall time from sample or monotonic extrapolation
       const wallTime = s.wall_clock_ms || (Date.now() - (visibleSamples[visibleSamples.length - 1].timestamp_ms - s.timestamp_ms));
       const d = new Date(wallTime);
       const h = d.getHours().toString().padStart(2, '0');
@@ -137,7 +186,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
       const sec = d.getSeconds().toString().padStart(2, '0');
       return `${h}:${m}:${sec}`;
     });
-  }, [visibleSamples]);
+  }, [visibleSamples, replaySession]);
 
   const activeSample = useMemo(() => {
     if (hoveredTimeIndex !== null && hoveredTimeIndex < visibleSamples.length) {
@@ -243,6 +292,41 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
 
   return (
     <div className="space-y-4 w-full">
+      {/* Historical Replay Mode Banner */}
+      {replaySession && (
+        <div className="bg-gradient-to-r from-amber-500/15 via-blue-500/15 to-purple-500/15 border border-amber-500/30 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-xs animate-in slide-in-from-top-2">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-500 flex items-center justify-center font-bold shrink-0">
+              <History size={18} />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-bold text-sm text-slate-900 dark:text-white font-mono">
+                  Replay Archive: {replaySession.session.session_name}
+                </span>
+                <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 font-bold border border-blue-200 dark:border-blue-800">
+                  {replaySession.session.variant_tag}
+                </span>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                  v{replaySession.session.version_string}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5">
+                Recorded on {new Date(replaySession.session.start_time_iso).toLocaleDateString()} at{' '}
+                {new Date(replaySession.session.start_time_iso).toLocaleTimeString()} &bull; {replaySession.samples.length} historical samples
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onExitReplay}
+            className="flex items-center gap-1.5 px-4 py-2 bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-bold text-xs rounded-xl shadow-xs hover:opacity-90 transition cursor-pointer shrink-0 active:scale-95"
+          >
+            <X size={14} />
+            <span>Exit Replay (Return to Live)</span>
+          </button>
+        </div>
+      )}
+
       {/* Target Selection & Quick Switcher Bar */}
       <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
         {/* Left: Interactive Target Trigger & Quick Selector */}
@@ -250,7 +334,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           {/* Main Target Selector Button */}
           <button
             onClick={() => setShowPicker(true)}
-            disabled={activeSession !== null}
+            disabled={activeSession !== null || replaySession !== null}
             className="flex items-center gap-3 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 rounded-xl px-3.5 py-2 transition text-left cursor-pointer disabled:opacity-60 shadow-2xs group"
           >
             <div className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
@@ -283,7 +367,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
               <button
                 key={cand.pid}
                 onClick={() => onSelectTargetPid(cand.pid)}
-                disabled={activeSession !== null}
+                disabled={activeSession !== null || replaySession !== null}
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 ${
                   selectedPid === cand.pid
                     ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-300 dark:border-blue-800 shadow-2xs'
@@ -310,7 +394,15 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             </button>
           )}
 
-          {activeSession ? (
+          {replaySession ? (
+            <button
+              onClick={onExitReplay}
+              className="flex items-center gap-1.5 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-95 cursor-pointer"
+            >
+              <X size={14} />
+              <span>Exit Replay</span>
+            </button>
+          ) : activeSession ? (
             <button
               onClick={onStopRecording}
               className="flex items-center gap-2 bg-rose-600 hover:bg-rose-700 text-white px-5 py-2.5 rounded-xl font-bold text-xs shadow-md shadow-rose-600/25 transition active:scale-95 animate-pulse cursor-pointer"
@@ -345,12 +437,18 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5 rounded-xl">
-            <Wifi size={13} className="text-blue-500" />
-            <span className="text-[10px] uppercase font-bold text-slate-400">Ethernet / Wi-Fi:</span>
+            <Activity size={13} className="text-cyan-500" />
+            <span className="text-[10px] uppercase font-bold text-slate-400">Ethernet:</span>
             <span className="font-bold text-slate-800 dark:text-slate-200">
-              {activeSample
-                ? `↓ ${formatBytesRate(activeSample.net_recv_bytes_sec || 0)}  ↑ ${formatBytesRate(activeSample.net_sent_bytes_sec || 0)}`
-                : 'Live Throughput'}
+              ↓ {formatBytesRate(ethernetThroughput.rx)}  ↑ {formatBytesRate(ethernetThroughput.tx)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5 rounded-xl">
+            <Wifi size={13} className="text-blue-500" />
+            <span className="text-[10px] uppercase font-bold text-slate-400">Wi-Fi:</span>
+            <span className="font-bold text-slate-800 dark:text-slate-200">
+              ↓ {formatBytesRate(wifiThroughput.rx > 0 ? wifiThroughput.rx : (activeSample?.net_recv_bytes_sec || 0))}  ↑ {formatBytesRate(wifiThroughput.tx > 0 ? wifiThroughput.tx : (activeSample?.net_sent_bytes_sec || 0))}
             </span>
           </div>
 
@@ -358,7 +456,9 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             <Tv size={13} className="text-purple-500" />
             <span className="text-[10px] uppercase font-bold text-slate-400">GPU Engine:</span>
             <span className="font-bold text-purple-600 dark:text-purple-400">
-              Intel Iris Xe ({activeSample ? formatCpu(activeSample.gpu_util_pct || 0) : '0.0%'} Util &bull; 2 GB VRAM)
+              {hardwareInfo?.gpu_adapters && hardwareInfo.gpu_adapters.length > 0
+                ? `${hardwareInfo.gpu_adapters[0].name} (${activeSample ? formatCpu(activeSample.gpu_util_pct || 0) : '0.0%'} Util)`
+                : `Intel Iris Xe (${activeSample ? formatCpu(activeSample.gpu_util_pct || 0) : '0.0%'} Util)`}
             </span>
           </div>
         </div>
@@ -710,14 +810,53 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
 
         {/* 5. Network Throughput (Ethernet / Wi-Fi) */}
         <MetricCard
-          title="Network Throughput (Ethernet & Wi-Fi)"
+          title={
+            netFilter === 'ETHERNET'
+              ? 'Ethernet Network Throughput'
+              : netFilter === 'WIFI'
+              ? 'Wi-Fi Network Throughput'
+              : netFilter !== 'ALL'
+              ? `${netFilter} Throughput`
+              : 'Network Throughput (Ethernet & Wi-Fi)'
+          }
           labels={labels}
           currentValue={
             activeSample
-              ? `↓ ${formatBytesRate(activeSample.net_recv_bytes_sec || 0)} | ↑ ${formatBytesRate(activeSample.net_sent_bytes_sec || 0)}`
+              ? `↓ ${formatBytesRate(
+                  netFilter === 'ETHERNET'
+                    ? ethernetThroughput.rx
+                    : netFilter === 'WIFI'
+                    ? (wifiThroughput.rx > 0 ? wifiThroughput.rx : activeSample.net_recv_bytes_sec || 0)
+                    : activeSample.net_recv_bytes_sec || 0
+                )} | ↑ ${formatBytesRate(
+                  netFilter === 'ETHERNET'
+                    ? ethernetThroughput.tx
+                    : netFilter === 'WIFI'
+                    ? (wifiThroughput.tx > 0 ? wifiThroughput.tx : activeSample.net_sent_bytes_sec || 0)
+                    : activeSample.net_sent_bytes_sec || 0
+                )}`
               : '0 B/s'
           }
           unit="bytesRate"
+          selector={
+            <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-0.5 px-2 rounded-xl border border-slate-200/80 dark:border-slate-800 text-[11px] font-mono">
+              <Filter size={11} className="text-slate-400" />
+              <select
+                value={netFilter}
+                onChange={(e) => setNetFilter(e.target.value)}
+                className="bg-transparent text-slate-700 dark:text-slate-300 font-semibold cursor-pointer outline-none text-[11px]"
+              >
+                <option value="ALL">All Interfaces</option>
+                <option value="ETHERNET">All Ethernet</option>
+                <option value="WIFI">All Wi-Fi</option>
+                {hardwareInfo?.network_interfaces.map((iface) => (
+                  <option key={iface.name} value={iface.name}>
+                    {iface.name} ({iface.interface_type || 'adapter'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          }
           datasets={[
             {
               label: 'Download (RX)',
@@ -745,7 +884,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
 
         {/* 6. GPU Acceleration & Video RAM */}
         <MetricCard
-          title="GPU Acceleration Engine & Dedicated VRAM"
+          title={gpuFilter === 'ALL' ? 'GPU Acceleration Engine & Dedicated VRAM' : `${gpuFilter} Telemetry`}
           labels={labels}
           currentValue={
             activeSample
@@ -753,6 +892,23 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
               : '0.0%'
           }
           unit="percent"
+          selector={
+            <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-0.5 px-2 rounded-xl border border-slate-200/80 dark:border-slate-800 text-[11px] font-mono">
+              <Tv size={11} className="text-purple-500" />
+              <select
+                value={gpuFilter}
+                onChange={(e) => setGpuFilter(e.target.value)}
+                className="bg-transparent text-slate-700 dark:text-slate-300 font-semibold cursor-pointer outline-none text-[11px]"
+              >
+                <option value="ALL">All GPUs</option>
+                {hardwareInfo?.gpu_adapters.map((gpu, idx) => (
+                  <option key={gpu.id || idx} value={gpu.name}>
+                    {gpu.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          }
           datasets={[
             {
               label: 'GPU Core %',

@@ -75,6 +75,10 @@ export const App: React.FC = () => {
   // Core Data State
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
   const [activeSession, setActiveSession] = useState<BenchmarkSession | null>(null);
+  const [replaySession, setReplaySession] = useState<{
+    session: BenchmarkSession;
+    samples: TelemetrySample[];
+  } | null>(null);
   const [sessions, setSessions] = useState<BenchmarkSession[]>([]);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
 
@@ -280,6 +284,9 @@ export const App: React.FC = () => {
   };
 
   const handleSelectTargetPid = async (pid: number) => {
+    if (replaySession) {
+      setReplaySession(null);
+    }
     setSelectedPid(pid);
     if (pid === 0) {
       setSelectedName('Entire System (Operating System)');
@@ -350,12 +357,15 @@ export const App: React.FC = () => {
     session: BenchmarkSession,
     samples: TelemetrySample[]
   ) => {
-    setActiveSession(session);
+    setReplaySession({ session, samples });
     const pid = samples.length > 0 ? samples[0].pid : 0;
-    setSamplesByPid((prev) => ({ ...prev, [pid]: samples }));
     setSelectedName(session.app_name);
     setSelectedPid(pid);
     setActiveTab('telemetry');
+  };
+
+  const handleExitReplay = () => {
+    setReplaySession(null);
   };
 
   const isDark = theme === 'dark';
@@ -472,7 +482,9 @@ export const App: React.FC = () => {
         <div style={{ display: activeTab === 'telemetry' ? 'block' : 'none' }}>
           <LiveTelemetryView
             activeSession={activeSession}
-            samples={liveTargetSamples}
+            replaySession={replaySession}
+            onExitReplay={handleExitReplay}
+            samples={replaySession ? replaySession.samples : liveTargetSamples}
             processes={processes}
             selectedPid={selectedPid}
             onSelectTargetPid={handleSelectTargetPid}

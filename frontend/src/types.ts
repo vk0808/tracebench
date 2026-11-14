@@ -141,6 +141,7 @@ export interface DumpFileInfo {
 
 export interface NetworkInterfaceInfo {
   name: string;
+  interface_type?: string;
   total_received_bytes: number;
   total_transmitted_bytes: number;
   current_recv_bytes_sec: number;
@@ -148,6 +149,7 @@ export interface NetworkInterfaceInfo {
 }
 
 export interface GpuAdapterInfo {
+  id?: string;
   name: string;
   util_pct: number;
   dedicated_mem_bytes: number;

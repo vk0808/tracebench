@@ -113,6 +113,8 @@ pub struct HardwareSystemInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkInterfaceInfo {
     pub name: String,
+    #[serde(default)]
+    pub interface_type: String, // "wifi", "ethernet", "virtual", "loopback", "other"
     pub total_received_bytes: u64,
     pub total_transmitted_bytes: u64,
     pub current_recv_bytes_sec: u64,
@@ -121,6 +123,8 @@ pub struct NetworkInterfaceInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GpuAdapterInfo {
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     pub util_pct: f32,
     pub dedicated_mem_bytes: u64,

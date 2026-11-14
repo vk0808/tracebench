@@ -357,6 +357,14 @@ impl Database {
         }
     }
 
+    pub fn delete_session(&self, session_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM telemetry_samples WHERE session_id = ?1", params![session_id])?;
+        conn.execute("DELETE FROM session_annotations WHERE session_id = ?1", params![session_id])?;
+        conn.execute("DELETE FROM benchmark_sessions WHERE session_id = ?1", params![session_id])?;
+        Ok(())
+    }
+
     pub fn get_samples(
         &self,
         session_id: &str,

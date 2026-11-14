@@ -29,7 +29,7 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         .route("/api/sessions/stop", post(stop_session))
         .route("/api/sessions/active", get(get_active_session))
         .route("/api/sessions", get(list_sessions))
-        .route("/api/sessions/:id", get(get_session))
+        .route("/api/sessions/:id", get(get_session).delete(delete_session_handler))
         .route("/api/sessions/:id/samples", get(get_session_samples))
         .route("/api/sessions/:id/metadata", put(update_session_metadata))
         .route("/api/sessions/:id/annotations", post(add_annotation).get(get_annotations))
@@ -216,6 +216,16 @@ async fn get_session(
     match engine.db.get_session(&id) {
         Ok(Some(session)) => Ok(Json(serde_json::json!({ "session": session }))),
         Ok(None) => Err((StatusCode::NOT_FOUND, "Session not found".to_string())),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", e))),
+    }
+}
+
+async fn delete_session_handler(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match engine.db.delete_session(&id) {
+        Ok(_) => Ok(Json(serde_json::json!({ "deleted": true, "session_id": id }))),
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{:?}", e))),
     }
 }

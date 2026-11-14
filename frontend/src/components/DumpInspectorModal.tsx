@@ -104,6 +104,17 @@ export const DumpInspectorModal: React.FC<DumpInspectorModalProps> = ({ dumpResu
           </div>
         </div>
 
+        {/* Warning Banner if elevated / notice */}
+        {dumpResult.error && (
+          <div className="mx-6 mt-4 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 flex items-start gap-3">
+            <AlertTriangle size={18} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="text-xs">
+              <div className="font-bold text-amber-900 dark:text-amber-200">Elevated Process Security Advisory</div>
+              <div className="text-amber-700 dark:text-amber-400 mt-0.5 font-mono leading-relaxed">{dumpResult.error}</div>
+            </div>
+          </div>
+        )}
+
         {/* Tab Navigation */}
         <div className="flex items-center gap-2 px-6 pt-4 border-b border-slate-200 dark:border-slate-800">
           <button
