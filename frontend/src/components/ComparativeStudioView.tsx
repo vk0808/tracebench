@@ -218,10 +218,24 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
     });
 
     // Extract exact data arrays for each app aligned by length
-    const dataMap: Record<number, { cpu: number[]; memory: number[]; disk: number[]; threads: number[]; labels: string[] }> = {};
+    const dataMap: Record<
+      number,
+      {
+        cpu: (number | null)[];
+        memory: (number | null)[];
+        disk: (number | null)[];
+        threads: (number | null)[];
+        rawCpu: number[];
+        rawMemory: number[];
+        rawDisk: number[];
+        rawThreads: number[];
+        labels: string[];
+      }
+    > = {};
 
     for (const app of comparedApps) {
-      const appSamples = (samplesByPid[app.pid] || []).slice(-windowPoints);
+      const allAppSamples = samplesByPid[app.pid] || [];
+      const appSamples = allAppSamples.slice(-windowPoints);
       
       const appLabels = appSamples.map((s) => {
         const wallTime = s.wall_clock_ms || Date.now();
@@ -232,14 +246,34 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
         return `${h}:${m}:${sec}`;
       });
 
-      const cpu = appSamples.map((s) => Number(s.cpu_total_pct.toFixed(1)));
-      const memory = appSamples.map((s) => Number((s.memory_rss_bytes / (1024 * 1024)).toFixed(1)));
-      const disk = appSamples.map((s) =>
+      const rawCpu = appSamples.map((s) => Number(Math.min(s.cpu_total_pct, 100.0).toFixed(1)));
+      const rawMemory = appSamples.map((s) => Number((s.memory_rss_bytes / (1024 * 1024)).toFixed(1)));
+      const rawDisk = appSamples.map((s) =>
         Number(((s.disk_read_bytes_sec + s.disk_write_bytes_sec) / (1024 * 1024)).toFixed(2))
       );
-      const threads = appSamples.map((s) => s.thread_count);
+      const rawThreads = appSamples.map((s) => s.thread_count);
 
-      dataMap[app.pid] = { cpu, memory, disk, threads, labels: appLabels };
+      // In Overlaid mode, right-align data points by prefixing nulls so data array matches smoothLabels length exactly!
+      // This prevents the line from starting at the far left and jumping when new points arrive.
+      const padLen = Math.max(0, smoothLabels.length - rawCpu.length);
+      const prefixNulls: null[] = new Array(padLen).fill(null);
+
+      const alignedCpu: (number | null)[] = [...prefixNulls, ...rawCpu];
+      const alignedMemory: (number | null)[] = [...prefixNulls, ...rawMemory];
+      const alignedDisk: (number | null)[] = [...prefixNulls, ...rawDisk];
+      const alignedThreads: (number | null)[] = [...prefixNulls, ...rawThreads];
+
+      dataMap[app.pid] = {
+        cpu: alignedCpu,
+        memory: alignedMemory,
+        disk: alignedDisk,
+        threads: alignedThreads,
+        rawCpu,
+        rawMemory,
+        rawDisk,
+        rawThreads,
+        labels: appLabels,
+      };
     }
 
     return { labels: smoothLabels, streamDataByPid: dataMap };
@@ -387,7 +421,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                      <AppIcon name={app.name} size={18} />
+                      <AppIcon name={app.name} pid={app.pid} size={18} />
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1.5">
@@ -543,7 +577,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                     <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800/80">
                       <div className="flex items-center gap-3">
                         <div className="w-9 h-9 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center shrink-0">
-                          <AppIcon name={app.name} size={22} />
+                          <AppIcon name={app.name} pid={app.pid} size={22} />
                         </div>
                         <div>
                           <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -586,7 +620,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                         datasets={[
                           {
                             label: `${app.name} CPU %`,
-                            data: appData.cpu,
+                            data: appData.rawCpu?.length > 0 ? appData.rawCpu : appData.cpu,
                             borderColor: app.color,
                             backgroundColor: app.fillColor,
                             fill: true,
@@ -605,7 +639,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                         datasets={[
                           {
                             label: `${app.name} RAM (MB)`,
-                            data: appData.memory,
+                            data: appData.rawMemory?.length > 0 ? appData.rawMemory : appData.memory,
                             borderColor: '#818cf8',
                             backgroundColor: 'rgba(129, 140, 248, 0.08)',
                             fill: true,
@@ -652,7 +686,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                     >
                       <td className="py-3 px-3 flex items-center gap-2.5 font-sans font-bold text-slate-900 dark:text-slate-100">
                         <div className="w-6 h-6 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                          <AppIcon name={app.name} size={15} />
+                          <AppIcon name={app.name} pid={app.pid} size={15} />
                         </div>
                         <span
                           className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -829,7 +863,7 @@ export const ComparativeStudioView: React.FC<ComparativeStudioViewProps> = ({
                   >
                     <div className="flex items-center gap-3">
                       <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                        <AppIcon name={proc.name} size={18} />
+                        <AppIcon name={proc.name} pid={proc.pid} size={18} />
                       </div>
                       <div>
                         <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">

@@ -3,6 +3,7 @@ import { BenchmarkSession, ProcessInfo, TelemetrySample } from './types';
 import {
   fetchActiveSession,
   fetchProcesses,
+  fetchRecentHistory,
   fetchSessions,
   selectMonitoredProcess,
   setMonitoredTargets,
@@ -107,23 +108,24 @@ export const App: React.FC = () => {
     }
   }, [detailsPid]);
 
-  // Synchronize backend monitoring target whenever active tab or target changes
+  // Synchronize backend monitoring target whenever active tab, target, or details change
   useEffect(() => {
-    if (activeTab === 'telemetry') {
-      selectMonitoredProcess(selectedPid).catch(() => {});
-    } else if (activeTab === 'compare') {
+    let pidsToMonitor = [selectedPid];
+    try {
       const saved = localStorage.getItem('tb_compared_pids');
       if (saved) {
-        try {
-          const pids = JSON.parse(saved);
-          if (Array.isArray(pids) && pids.length > 0) {
-            setMonitoredTargets(pids).catch(() => {});
-          }
-        } catch {}
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          pidsToMonitor = Array.from(new Set([...pidsToMonitor, ...parsed]));
+        }
       }
-    } else if (activeTab === 'process_details' && detailsPid !== null) {
-      selectMonitoredProcess(detailsPid).catch(() => {});
+    } catch {}
+
+    if (activeTab === 'process_details' && detailsPid !== null) {
+      pidsToMonitor = Array.from(new Set([...pidsToMonitor, detailsPid]));
     }
+
+    setMonitoredTargets(pidsToMonitor).catch(() => {});
   }, [activeTab, selectedPid, detailsPid]);
 
   // Modal States
@@ -135,6 +137,45 @@ export const App: React.FC = () => {
 
   // Initial Load & Subscriptions
   useEffect(() => {
+    // 0. Enforce official title and favicon
+    document.title = 'TraceBench — Cross-Platform Process & Benchmark Profiler';
+    const link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
+    if (link) {
+      link.href = '/favicon.svg';
+    }
+
+    // 0.1 Fetch recent telemetry history immediately (fills graphs on initial mount & page refresh!)
+    let initialPids = [selectedPid];
+    try {
+      const saved = localStorage.getItem('tb_compared_pids');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          initialPids = Array.from(new Set([...initialPids, ...parsed]));
+        }
+      }
+    } catch {}
+
+    fetchRecentHistory(initialPids)
+      .then((history) => {
+        if (history && Object.keys(history).length > 0) {
+          setSamplesByPid((prev) => {
+            const next = { ...prev };
+            for (const [pidStr, samples] of Object.entries(history)) {
+              const pid = Number(pidStr);
+              if (Array.isArray(samples) && samples.length > 0) {
+                const current = prev[pid] || [];
+                if (current.length === 0) {
+                  next[pid] = samples;
+                }
+              }
+            }
+            return next;
+          });
+        }
+      })
+      .catch(() => {});
+
     // 1. Fetch processes
     fetchProcesses()
       .then((procs) => {

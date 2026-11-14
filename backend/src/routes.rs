@@ -1,5 +1,5 @@
 use crate::comparison::compare_sessions;
-use crate::models::{AddAnnotationRequest, StartSessionRequest, UpdateMetadataRequest};
+use crate::models::{AddAnnotationRequest, StartSessionRequest, TelemetrySample, UpdateMetadataRequest};
 use crate::telemetry::TelemetryEngine;
 use axum::{
     extract::{
@@ -12,6 +12,7 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -20,6 +21,8 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         .route("/api/health", get(health_check))
         .route("/api/processes", get(get_processes))
         .route("/api/process/:pid/stack", get(get_process_stack))
+        .route("/api/process/:pid/icon", get(get_process_icon))
+        .route("/api/telemetry/history", get(get_telemetry_history))
         .route("/api/monitor/select", post(select_monitored_process))
         .route("/api/monitor/targets", post(set_monitored_targets))
         .route("/api/sessions/start", post(start_session))
@@ -78,6 +81,44 @@ async fn get_process_stack(
             format!("Process with PID {} not found or inaccessible", pid),
         )),
     }
+}
+
+async fn get_process_icon(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Path(pid): Path<u32>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    if let Some(bytes) = engine.get_icon_for_pid(pid) {
+        Ok((
+            [
+                (axum::http::header::CONTENT_TYPE, "image/bmp"),
+                (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            bytes,
+        ))
+    } else {
+        Err((StatusCode::NOT_FOUND, "Icon not available".to_string()))
+    }
+}
+
+#[derive(Deserialize)]
+struct TelemetryHistoryQuery {
+    pids: Option<String>,
+}
+
+async fn get_telemetry_history(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Query(query): Query<TelemetryHistoryQuery>,
+) -> Json<HashMap<u32, Vec<TelemetrySample>>> {
+    let pids: Vec<u32> = query
+        .pids
+        .map(|s| {
+            s.split(',')
+                .filter_map(|p| p.trim().parse::<u32>().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let history = engine.get_recent_history(&pids);
+    Json(history)
 }
 
 #[derive(Deserialize)]

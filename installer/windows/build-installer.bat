@@ -39,25 +39,15 @@ echo [3/3] Compiling NSIS Installer...
 if not exist "%PROJECT_ROOT%dist-installer" mkdir "%PROJECT_ROOT%dist-installer"
 
 set "NSIS_EXE=C:\Program Files (x86)\NSIS\makensis.exe"
-if not exist "!NSIS_EXE!" (
-    where makensis >nul 2>&1
-    if %ERRORLEVEL% equ 0 (
-        set "NSIS_EXE=makensis"
-    ) else (
-        echo [ERROR] NSIS compiler (makensis.exe) not found at:
-        echo   C:\Program Files (x86)\NSIS\makensis.exe
-        echo Please ensure NSIS is installed.
-        popd
-        pause
-        exit /b 1
-    )
-)
+if not exist "%NSIS_EXE%" set "NSIS_EXE=makensis"
 
 cd /d "%SCRIPT_DIR%"
-"!NSIS_EXE!" /DPRODUCT_VERSION=%VERSION% tracebench.nsi
+"%NSIS_EXE%" /DPRODUCT_VERSION=%VERSION% tracebench.nsi
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] NSIS compilation failed with code %ERRORLEVEL%.
     popd
+    exit /b %ERRORLEVEL%
+)
     pause
     exit /b %ERRORLEVEL%
 )
@@ -72,3 +62,4 @@ popd
 if "%~2"=="/nopause" goto :end
 pause
 :end
+

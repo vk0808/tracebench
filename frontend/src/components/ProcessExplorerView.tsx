@@ -157,7 +157,7 @@ export const ProcessExplorerView: React.FC<ProcessExplorerViewProps> = ({
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-2.5">
                           <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                            <AppIcon name={proc.name} size={18} />
+                            <AppIcon name={proc.name} pid={proc.pid} size={18} />
                           </div>
                           <div>
                             <div className="font-bold text-slate-900 dark:text-slate-100 group-hover:text-blue-500 transition">

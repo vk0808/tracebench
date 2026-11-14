@@ -235,7 +235,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             className="flex items-center gap-3 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 rounded-xl px-3.5 py-2 transition text-left cursor-pointer disabled:opacity-60 shadow-2xs group"
           >
             <div className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-              <AppIcon name={currentTargetName} size={20} />
+              <AppIcon name={currentTargetName} pid={selectedPid} size={20} />
             </div>
             <div className="min-w-0 pr-2">
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 group-hover:text-blue-500 transition">
@@ -271,7 +271,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
                     : 'bg-white dark:bg-slate-900/90 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
                 }`}
               >
-                <AppIcon name={cand.name} size={15} />
+                <AppIcon name={cand.name} pid={cand.pid} size={15} />
                 <span className="truncate max-w-[120px]">{cand.name}</span>
               </button>
             ))}
@@ -738,7 +738,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
-                        <AppIcon name={proc.name} size={20} />
+                        <AppIcon name={proc.name} pid={proc.pid} size={20} />
                       </div>
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">

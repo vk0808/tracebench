@@ -29,12 +29,13 @@ ChartJS.register(
 
 export interface DatasetConfig {
   label: string;
-  data: number[];
+  data: (number | null)[];
   borderColor: string;
   backgroundColor?: string;
   fill?: boolean;
   borderDash?: number[];
   borderWidth?: number;
+  spanGaps?: boolean;
 }
 
 interface MetricCardProps {
@@ -271,6 +272,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
               pointRadius: 0,
               pointHoverRadius: 4,
               borderWidth: d.borderWidth ?? 2,
+              spanGaps: d.spanGaps ?? false,
             })),
           }}
           options={options}

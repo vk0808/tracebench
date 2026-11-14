@@ -123,3 +123,4 @@ TraceBench is built with an integrated static file fallback server (`tower-http:
 When installed, the native `tracebench_backend` executable automatically serves the bundled `dist/` web application at `http://127.0.0.1:4820`. 
 
 Neither Node.js nor npm is required on the end-user's machine once installed.
+

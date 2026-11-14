@@ -118,7 +118,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
             <ArrowLeft size={16} />
           </button>
           <div className="w-12 h-12 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center shrink-0">
-            <AppIcon name={stack.name} size={28} />
+            <AppIcon name={stack.name} pid={pid} size={28} />
           </div>
           <div>
             <div className="flex items-center gap-2">

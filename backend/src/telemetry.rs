@@ -5,7 +5,7 @@ use crate::models::{
 use chrono::Utc;
 use parking_lot::RwLock;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -15,12 +15,15 @@ use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Pid, ProcessRefreshKind,
 use tokio::sync::broadcast;
 
 #[cfg(windows)]
+#[allow(non_snake_case)]
 mod win32_ffi {
     #[link(name = "user32")]
     extern "system" {
         pub fn GetForegroundWindow() -> isize;
         pub fn GetWindowThreadProcessId(hwnd: isize, lpdwProcessId: *mut u32) -> u32;
         pub fn GetWindowTextW(hwnd: isize, lpString: *mut u16, nMaxCount: i32) -> i32;
+        pub fn DestroyIcon(hIcon: isize) -> i32;
+        pub fn GetIconInfo(hIcon: isize, piconinfo: *mut ICONINFO) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -28,6 +31,75 @@ mod win32_ffi {
         pub fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
         pub fn CloseHandle(hObject: isize) -> i32;
         pub fn GetProcessHandleCount(hProcess: isize, pdwHandleCount: *mut u32) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        pub fn ExtractIconExW(
+            lpszFile: *const u16,
+            nIconIndex: i32,
+            phiconLarge: *mut isize,
+            phiconSmall: *mut isize,
+            nIcons: u32,
+        ) -> u32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        pub fn GetObjectW(h: isize, c: i32, pv: *mut u8) -> i32;
+        pub fn GetDIBits(
+            hdc: isize,
+            hbm: isize,
+            start: u32,
+            cLines: u32,
+            lpvBits: *mut u8,
+            lpbmi: *mut BITMAPINFO,
+            usage: u32,
+        ) -> i32;
+        pub fn DeleteObject(ho: isize) -> i32;
+        pub fn CreateCompatibleDC(hdc: isize) -> isize;
+        pub fn DeleteDC(hdc: isize) -> i32;
+    }
+
+    #[repr(C)]
+    pub struct ICONINFO {
+        pub fIcon: i32,
+        pub xHotspot: u32,
+        pub yHotspot: u32,
+        pub hbmMask: isize,
+        pub hbmColor: isize,
+    }
+
+    #[repr(C)]
+    pub struct BITMAP {
+        pub bmType: i32,
+        pub bmWidth: i32,
+        pub bmHeight: i32,
+        pub bmWidthBytes: i32,
+        pub bmPlanes: u16,
+        pub bmBitsPixel: u16,
+        pub bmBits: *mut u8,
+    }
+
+    #[repr(C)]
+    pub struct BITMAPINFOHEADER {
+        pub biSize: u32,
+        pub biWidth: i32,
+        pub biHeight: i32,
+        pub biPlanes: u16,
+        pub biBitCount: u16,
+        pub biCompression: u32,
+        pub biSizeImage: u32,
+        pub biXPelsPerMeter: i32,
+        pub biYPelsPerMeter: i32,
+        pub biClrUsed: u32,
+        pub biClrImportant: u32,
+    }
+
+    #[repr(C)]
+    pub struct BITMAPINFO {
+        pub bmiHeader: BITMAPINFOHEADER,
+        pub bmiColors: [u32; 1],
     }
 
     pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
@@ -49,6 +121,9 @@ pub struct TelemetryEngine {
     pub live_start_instant: Arc<RwLock<Instant>>,
     pub sample_broadcaster: broadcast::Sender<TelemetrySample>,
     pub process_broadcaster: broadcast::Sender<Vec<ProcessSummary>>,
+    pub icon_cache: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+    pub live_sample_history: Arc<RwLock<HashMap<u32, VecDeque<TelemetrySample>>>>,
+    pub static_proc_cache: Arc<RwLock<HashMap<u32, (String, String, Vec<String>)>>>,
 }
 
 /// Normalizes process executable names to user-friendly application names
@@ -103,6 +178,9 @@ impl TelemetryEngine {
             live_start_instant: Arc::new(RwLock::new(Instant::now())),
             sample_broadcaster: sample_tx,
             process_broadcaster: proc_tx,
+            icon_cache: Arc::new(RwLock::new(HashMap::new())),
+            live_sample_history: Arc::new(RwLock::new(HashMap::new())),
+            static_proc_cache: Arc::new(RwLock::new(HashMap::new())),
         };
 
         let engine_clone = engine.clone();
@@ -244,6 +322,51 @@ impl TelemetryEngine {
         Some(format!("{:x}", hasher.finalize()))
     }
 
+    pub fn get_icon_for_pid(&self, pid: u32) -> Option<Vec<u8>> {
+        let exe_path = {
+            let sys = self.sys.read();
+            sys.process(Pid::from_u32(pid))
+                .and_then(|p| p.exe())
+                .map(|p| p.to_string_lossy().to_string())
+        }?;
+
+        {
+            let cache = self.icon_cache.read();
+            if let Some(bytes) = cache.get(&exe_path) {
+                return Some(bytes.clone());
+            }
+        }
+
+        #[cfg(windows)]
+        let icon_bytes = extract_icon_bmp(&exe_path);
+        #[cfg(not(windows))]
+        let icon_bytes: Option<Vec<u8>> = None;
+
+        if let Some(ref bytes) = icon_bytes {
+            let mut cache = self.icon_cache.write();
+            cache.insert(exe_path, bytes.clone());
+        }
+
+        icon_bytes
+    }
+
+    pub fn get_recent_history(&self, pids: &[u32]) -> HashMap<u32, Vec<TelemetrySample>> {
+        let hist = self.live_sample_history.read();
+        let mut result = HashMap::new();
+        if pids.is_empty() {
+            for (pid, queue) in hist.iter() {
+                result.insert(*pid, queue.iter().cloned().collect());
+            }
+        } else {
+            for &pid in pids {
+                if let Some(queue) = hist.get(&pid) {
+                    result.insert(pid, queue.iter().cloned().collect());
+                }
+            }
+        }
+        result
+    }
+
     pub fn list_processes(&self) -> Vec<ProcessSummary> {
         let sys = self.sys.read();
         let fg_pid = self.get_foreground_pid();
@@ -261,36 +384,51 @@ impl TelemetryEngine {
         let mut list = Vec::new();
         let num_cpus = sys.cpus().len().max(1) as f32;
 
-        for (pid, proc) in sys.processes() {
-            let p_u32 = pid.as_u32();
-            let is_fg = fg_pid.map(|fg| fg == p_u32).unwrap_or(false);
-            let cmdline: Vec<String> = proc
-                .cmd()
-                .iter()
-                .map(|s| s.to_string_lossy().to_string())
-                .collect();
+        {
+            let mut cache = self.static_proc_cache.write();
+            if cache.len() > 1000 {
+                cache.retain(|k, _| sys.process(Pid::from_u32(*k)).is_some());
+            }
 
-            let friendly = resolve_friendly_app_name(&proc.name().to_string_lossy());
-            let normalized_cpu = (proc.cpu_usage() / num_cpus).min(100.0);
+            for (pid, proc) in sys.processes() {
+                let p_u32 = pid.as_u32();
+                let is_fg = fg_pid.map(|fg| fg == p_u32).unwrap_or(false);
 
-            list.push(ProcessSummary {
-                pid: p_u32,
-                name: friendly,
-                executable_path: proc
-                    .exe()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-                cmdline,
-                cpu_usage: normalized_cpu,
-                memory_rss: proc.memory(),
-                memory_vsz: proc.virtual_memory(),
-                disk_read_bytes: proc.disk_usage().read_bytes,
-                disk_write_bytes: proc.disk_usage().written_bytes,
-                is_foreground: is_fg,
-                parent_pid: proc.parent().map(|p| p.as_u32()),
-                children_pids: parent_to_children.get(&p_u32).cloned().unwrap_or_default(),
-                thread_count: proc.tasks().map(|t| t.len()).unwrap_or(1),
-            });
+                let (friendly, exe_path, cmdline) = cache
+                    .entry(p_u32)
+                    .or_insert_with(|| {
+                        let cmd: Vec<String> = proc
+                            .cmd()
+                            .iter()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .collect();
+                        let exe = proc
+                            .exe()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let f_name = resolve_friendly_app_name(&proc.name().to_string_lossy());
+                        (f_name, exe, cmd)
+                    })
+                    .clone();
+
+                let normalized_cpu = (proc.cpu_usage() / num_cpus).min(100.0);
+
+                list.push(ProcessSummary {
+                    pid: p_u32,
+                    name: friendly,
+                    executable_path: exe_path,
+                    cmdline,
+                    cpu_usage: normalized_cpu,
+                    memory_rss: proc.memory(),
+                    memory_vsz: proc.virtual_memory(),
+                    disk_read_bytes: proc.disk_usage().read_bytes,
+                    disk_write_bytes: proc.disk_usage().written_bytes,
+                    is_foreground: is_fg,
+                    parent_pid: proc.parent().map(|p| p.as_u32()),
+                    children_pids: parent_to_children.get(&p_u32).cloned().unwrap_or_default(),
+                    thread_count: proc.tasks().map(|t| t.len()).unwrap_or(1),
+                });
+            }
         }
 
         list.sort_by(|a, b| {
@@ -615,6 +753,15 @@ impl TelemetryEngine {
                     }
                 };
 
+                {
+                    let mut hist = self.live_sample_history.write();
+                    let queue = hist.entry(target_pid).or_insert_with(|| VecDeque::with_capacity(300));
+                    queue.push_back(sample.clone());
+                    if queue.len() > 300 {
+                        queue.pop_front();
+                    }
+                }
+
                 let _ = self.sample_broadcaster.send(sample.clone());
 
                 if is_recording && target_pid == record_pid {
@@ -645,14 +792,15 @@ impl TelemetryEngine {
     }
 
     pub async fn run_process_refresh_loop(&self) {
-        let mut interval = tokio::time::interval(Duration::from_millis(3500));
+        let mut interval = tokio::time::interval(Duration::from_millis(4000));
         loop {
             interval.tick().await;
+
             {
                 let mut sys = self.sys.write();
                 sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
                 sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
-                // Only refresh CPU and Memory across All processes (eliminates expensive disk I/O queries across 500 procs)
+                // Refresh CPU and Memory across All processes (ultra-fast without disk I/O queries)
                 sys.refresh_processes_specifics(
                     sysinfo::ProcessesToUpdate::All,
                     ProcessRefreshKind::new()
@@ -660,8 +808,11 @@ impl TelemetryEngine {
                         .with_memory(),
                 );
             }
-            let procs = self.list_processes();
-            let _ = self.process_broadcaster.send(procs);
+
+            if self.process_broadcaster.receiver_count() > 0 {
+                let procs = self.list_processes();
+                let _ = self.process_broadcaster.send(procs);
+            }
         }
     }
 
@@ -786,5 +937,157 @@ impl TelemetryEngine {
             .get_session(&session_id)
             .map_err(|e| format!("Failed to fetch finished session: {:?}", e))?
             .ok_or_else(|| "Session not found after finishing".to_string())
+    }
+}
+
+#[cfg(windows)]
+fn extract_icon_bmp(exe_path: &str) -> Option<Vec<u8>> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    if exe_path.is_empty() || !std::path::Path::new(exe_path).exists() {
+        return None;
+    }
+
+    let wide_path: Vec<u16> = OsStr::new(exe_path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let mut hicon: isize = 0;
+        let count = win32_ffi::ExtractIconExW(wide_path.as_ptr(), 0, &mut hicon, std::ptr::null_mut(), 1);
+        if count == 0 || hicon == 0 {
+            let count2 = win32_ffi::ExtractIconExW(wide_path.as_ptr(), 0, std::ptr::null_mut(), &mut hicon, 1);
+            if count2 == 0 || hicon == 0 {
+                return None;
+            }
+        }
+
+        let mut icon_info = win32_ffi::ICONINFO {
+            fIcon: 0,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: 0,
+            hbmColor: 0,
+        };
+
+        if win32_ffi::GetIconInfo(hicon, &mut icon_info) == 0 {
+            win32_ffi::DestroyIcon(hicon);
+            return None;
+        }
+
+        let hbm = if icon_info.hbmColor != 0 {
+            icon_info.hbmColor
+        } else {
+            icon_info.hbmMask
+        };
+
+        let mut bmp = win32_ffi::BITMAP {
+            bmType: 0,
+            bmWidth: 0,
+            bmHeight: 0,
+            bmWidthBytes: 0,
+            bmPlanes: 0,
+            bmBitsPixel: 0,
+            bmBits: std::ptr::null_mut(),
+        };
+
+        if win32_ffi::GetObjectW(hbm, std::mem::size_of::<win32_ffi::BITMAP>() as i32, &mut bmp as *mut _ as *mut u8) == 0 {
+            if icon_info.hbmColor != 0 { win32_ffi::DeleteObject(icon_info.hbmColor); }
+            if icon_info.hbmMask != 0 { win32_ffi::DeleteObject(icon_info.hbmMask); }
+            win32_ffi::DestroyIcon(hicon);
+            return None;
+        }
+
+        let width = bmp.bmWidth;
+        let height = bmp.bmHeight;
+        if width <= 0 || height <= 0 {
+            if icon_info.hbmColor != 0 { win32_ffi::DeleteObject(icon_info.hbmColor); }
+            if icon_info.hbmMask != 0 { win32_ffi::DeleteObject(icon_info.hbmMask); }
+            win32_ffi::DestroyIcon(hicon);
+            return None;
+        }
+
+        let hdc = win32_ffi::CreateCompatibleDC(0);
+        let mut bmi = win32_ffi::BITMAPINFO {
+            bmiHeader: win32_ffi::BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<win32_ffi::BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: 0, // BI_RGB
+                biSizeImage: (width * height * 4) as u32,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [0; 1],
+        };
+
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let lines = win32_ffi::GetDIBits(
+            hdc,
+            hbm,
+            0,
+            height as u32,
+            pixels.as_mut_ptr(),
+            &mut bmi,
+            0,
+        );
+
+        win32_ffi::DeleteDC(hdc);
+        if icon_info.hbmColor != 0 { win32_ffi::DeleteObject(icon_info.hbmColor); }
+        if icon_info.hbmMask != 0 { win32_ffi::DeleteObject(icon_info.hbmMask); }
+        win32_ffi::DestroyIcon(hicon);
+
+        if lines == 0 {
+            return None;
+        }
+
+        // Fix alpha channel if necessary (ensure transparency or opacity is respected)
+        let mut has_non_zero_alpha = false;
+        for chunk in pixels.chunks_exact(4) {
+            if chunk[3] != 0 {
+                has_non_zero_alpha = true;
+                break;
+            }
+        }
+        if !has_non_zero_alpha {
+            for chunk in pixels.chunks_exact_mut(4) {
+                if chunk[0] != 0 || chunk[1] != 0 || chunk[2] != 0 {
+                    chunk[3] = 255;
+                }
+            }
+        }
+
+        let file_header_size = 14u32;
+        let info_header_size = 40u32;
+        let pixel_data_size = (width * height * 4) as u32;
+        let total_file_size = file_header_size + info_header_size + pixel_data_size;
+
+        let mut out = Vec::with_capacity(total_file_size as usize);
+        out.extend_from_slice(&0x4D42u16.to_le_bytes()); // 'BM'
+        out.extend_from_slice(&total_file_size.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(file_header_size + info_header_size).to_le_bytes());
+
+        out.extend_from_slice(&info_header_size.to_le_bytes());
+        out.extend_from_slice(&width.to_le_bytes());
+        out.extend_from_slice(&(-height).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&pixel_data_size.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+
+        out.extend_from_slice(&pixels);
+
+        Some(out)
     }
 }

@@ -15,12 +15,42 @@ import {
 
 interface AppIconProps {
   name: string;
+  pid?: number;
   className?: string;
   size?: number;
 }
 
-export const AppIcon: React.FC<AppIconProps> = ({ name, className = '', size = 20 }) => {
+export const AppIcon: React.FC<AppIconProps> = ({ name, pid, className = '', size = 20 }) => {
+  const [imgFailed, setImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [pid]);
+
   const lower = name.toLowerCase();
+
+  // 0. TraceBench Core itself (Always display official high-resolution lightning bolt)
+  if (lower.includes('tracebench')) {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 32 32"
+        fill="none"
+        className={className}
+      >
+        <rect width="32" height="32" rx="8" fill="#090d16" />
+        <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" stroke="#1e293b" />
+        <path
+          d="M17.5 4L7.5 16.5H15L14 28L24.5 15.5H17L17.5 4Z"
+          fill="#38bdf8"
+          stroke="#0284c7"
+          strokeWidth="0.5"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
 
   // 1. Entire System
   if (lower.includes('entire system') || lower === 'system' || lower.includes('operating system')) {
@@ -37,6 +67,20 @@ export const AppIcon: React.FC<AppIconProps> = ({ name, className = '', size = 2
         <rect x="2" y="13" width="9" height="9" rx="1.5" fill="#0078D4" />
         <rect x="13" y="13" width="9" height="9" rx="1.5" fill="#0078D4" />
       </svg>
+    );
+  }
+
+  // 2. If a valid PID is provided, attempt to render the native extracted OS icon first
+  if (pid !== undefined && pid > 0 && !imgFailed) {
+    return (
+      <img
+        src={`http://localhost:4820/api/process/${pid}/icon`}
+        alt={name}
+        width={size}
+        height={size}
+        className={`object-contain inline-block rounded-xs shrink-0 ${className}`}
+        onError={() => setImgFailed(true)}
+      />
     );
   }
 

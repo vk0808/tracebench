@@ -33,6 +33,18 @@ export async function setMonitoredTargets(pids: number[]): Promise<void> {
   });
 }
 
+export async function fetchRecentHistory(pids: number[]): Promise<Record<number, TelemetrySample[]>> {
+  try {
+    const query = pids.length > 0 ? `?pids=${pids.join(',')}` : '';
+    const res = await fetch(`${API_BASE}/api/telemetry/history${query}`);
+    if (!res.ok) return {};
+    return await res.json();
+  } catch (err) {
+    console.error('Failed to fetch recent history:', err);
+    return {};
+  }
+}
+
 export async function startBenchmarkSession(params: {
   pid: number;
   session_name: string;
