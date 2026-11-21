@@ -1755,7 +1755,7 @@ impl TelemetryEngine {
         let mut cached_global_threads: u32 = 0;
         let mut cached_global_handles: u32 = 50000;
         let mut cached_fg_pid: Option<u32> = None;
-        let mut prev_sys_times: Option<(u64, u64, u64)> = None;
+        let mut sys_times_window: VecDeque<(u64, u64, u64)> = VecDeque::with_capacity(12);
         let mut cached_os_cpu: (f32, f32, f32) = (0.0, 0.0, 0.0); // (total, user, kernel)
 
         loop {
@@ -1872,32 +1872,32 @@ impl TelemetryEngine {
                 }
             }
 
-            // Compute exact OS CPU (Total, User, Kernel) every 500ms using GetSystemTimes + Task Manager % Processor Utility
-            if should_refresh_procs {
-                #[cfg(windows)]
-                {
-                    let mut idle = win32_ffi::FILETIME::default();
-                    let mut kernel = win32_ffi::FILETIME::default();
-                    let mut user = win32_ffi::FILETIME::default();
-                    let ok = unsafe { win32_ffi::GetSystemTimes(&mut idle, &mut kernel, &mut user) };
-                    if ok != 0 {
-                        let to_u64 = |ft: win32_ffi::FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
-                        let i = to_u64(idle);
-                        let k = to_u64(kernel);
-                        let u = to_u64(user);
-                        if let Some((pi, pk, pu)) = prev_sys_times {
-                            cached_os_cpu = compute_windows_cpu_breakdown((pi, pk, pu), (i, k, u));
-                        }
-                        prev_sys_times = Some((i, k, u));
+            // Compute smooth 1-second rolling OS CPU (Total, User, Kernel) every 100ms using GetSystemTimes (~0.5us)
+            // Eliminates 500ms staircase steps and aligns with Task Manager's 1s sampling window.
+            #[cfg(windows)]
+            {
+                let mut idle = win32_ffi::FILETIME::default();
+                let mut kernel = win32_ffi::FILETIME::default();
+                let mut user = win32_ffi::FILETIME::default();
+                let ok = unsafe { win32_ffi::GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+                if ok != 0 {
+                    let to_u64 = |ft: win32_ffi::FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+                    let curr = (to_u64(idle), to_u64(kernel), to_u64(user));
+                    if let Some(&oldest) = sys_times_window.front() {
+                        cached_os_cpu = compute_windows_cpu_breakdown(oldest, curr);
+                    }
+                    sys_times_window.push_back(curr);
+                    if sys_times_window.len() > 10 {
+                        sys_times_window.pop_front();
                     }
                 }
-                #[cfg(not(windows))]
-                {
-                    let mut sys = self.sys.write();
-                    sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
-                    let g = sys.global_cpu_usage().clamp(0.0, 100.0);
-                    cached_os_cpu = (g, g * 0.85, g * 0.15);
-                }
+            }
+            #[cfg(not(windows))]
+            if should_refresh_procs {
+                let mut sys = self.sys.write();
+                sys.refresh_cpu_specifics(sysinfo::CpuRefreshKind::new().with_cpu_usage());
+                let g = sys.global_cpu_usage().clamp(0.0, 100.0);
+                cached_os_cpu = (g, g * 0.85, g * 0.15);
             }
 
             let sys = self.sys.read();
