@@ -13,7 +13,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, Pid, ProcessRefreshKind, System};
+use sysinfo::{Disks, MemoryRefreshKind, Networks, Pid, ProcessRefreshKind, System};
 use tokio::sync::broadcast;
 
 #[cfg(windows)]
@@ -338,7 +338,6 @@ pub struct TelemetryEngine {
     pub net_metrics: Arc<RwLock<(Instant, NetworkTotals, LiveNetRates)>>,
     pub gpu_metrics: Arc<RwLock<(f32, u64)>>,
     pub gpu_name: String,
-    pub os_cpu_utility: Arc<RwLock<Option<f32>>>,
     pub serial_ports_cache: Arc<RwLock<(Instant, Vec<String>)>>,
     pub active_flight_recordings: Arc<RwLock<HashMap<u32, (Instant, String, Vec<TelemetrySample>)>>>,
 }
@@ -718,7 +717,6 @@ impl TelemetryEngine {
         let net_metrics = Arc::new(RwLock::new((Instant::now(), init_totals, LiveNetRates::default())));
         let gpu_metrics = Arc::new(RwLock::new((0.0f32, 2147479552u64))); // Default to active system GPU
         let gpu_name = detect_gpu_adapter_name();
-        let os_cpu_utility = Arc::new(RwLock::new(None));
         let initial_serial_ports = get_system_serial_ports();
         let serial_ports_cache = Arc::new(RwLock::new((Instant::now(), initial_serial_ports)));
 
@@ -737,63 +735,9 @@ impl TelemetryEngine {
             net_metrics,
             gpu_metrics: gpu_metrics.clone(),
             gpu_name,
-            os_cpu_utility: os_cpu_utility.clone(),
             serial_ports_cache,
             active_flight_recordings: Arc::new(RwLock::new(HashMap::new())),
         };
-
-        // Lightweight single-instance PDH sampler for Task Manager-accurate OS CPU (% Processor Utility)
-        // Uses single `_Total` counter (0.01% CPU, zero wildcard enumeration spikes!)
-        let engine_cpu = engine.clone();
-        tokio::spawn(async move {
-            #[cfg(windows)]
-            {
-                let mut h_query: isize = 0;
-                let mut h_counter: isize = 0;
-                let mut query_valid = false;
-
-                unsafe {
-                    if win32_ffi::PdhOpenQueryW(std::ptr::null(), 0, &mut h_query) == 0 {
-                        let counter_path: Vec<u16> = "\\Processor Information(_Total)\\% Processor Utility\0".encode_utf16().collect();
-                        if win32_ffi::PdhAddEnglishCounterW(h_query, counter_path.as_ptr(), 0, &mut h_counter) == 0 {
-                            let _ = win32_ffi::PdhCollectQueryData(h_query);
-                            query_valid = true;
-                        } else {
-                            win32_ffi::PdhCloseQuery(h_query);
-                        }
-                    }
-                }
-
-                loop {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    let is_active = engine_cpu.sample_broadcaster.receiver_count() > 0
-                        || engine_cpu.active_session.read().is_some();
-                    if !is_active {
-                        continue;
-                    }
-                    if query_valid {
-                        unsafe {
-                            if win32_ffi::PdhCollectQueryData(h_query) == 0 {
-                                let mut counter_type = 0u32;
-                                let mut val = win32_ffi::PDH_FMT_COUNTERVALUE {
-                                    CStatus: 0,
-                                    doubleValue: 0.0,
-                                };
-                                let res = win32_ffi::PdhGetFormattedCounterValue(h_counter, 0x00000200, &mut counter_type, &mut val);
-                                if res == 0 && val.CStatus == 0 {
-                                    let mut c = os_cpu_utility.write();
-                                    *c = Some((val.doubleValue as f32).clamp(0.0, 100.0));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            #[cfg(not(windows))]
-            loop {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        });
 
         let engine_clone = engine.clone();
         tokio::spawn(async move {
@@ -1801,6 +1745,7 @@ impl TelemetryEngine {
         let mut interval = tokio::time::interval(Duration::from_millis(100));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut tick_counter: u64 = 0;
+        let mut sample_counter: u64 = 0;
 
         // Caches to avoid expensive Windows kernel handle queries, thread walks, and commit queries every 100ms
         let mut cached_tree_pids: HashMap<u32, HashSet<u32>> = HashMap::new();
@@ -1845,11 +1790,12 @@ impl TelemetryEngine {
             if !is_recording && !is_watching && tick_counter % 10 != 1 {
                 continue;
             }
+            sample_counter = sample_counter.wrapping_add(1);
 
             let has_process_targets = target_pids.iter().any(|&p| p > 0);
 
-            // Update process tree, thread counts & handle counts only every 30 ticks (3 seconds) to keep overhead < 0.1%
-            let should_refresh_tree = has_process_targets && (tick_counter % 30 == 1 || target_pids.iter().any(|&p| p > 0 && !cached_tree_pids.contains_key(&p)));
+            // Update process tree, thread counts & handle counts only every 30 samples (3s live / 30s idle)
+            let should_refresh_tree = has_process_targets && (sample_counter % 30 == 1 || target_pids.iter().any(|&p| p > 0 && !cached_tree_pids.contains_key(&p)));
             if should_refresh_tree {
                 let sys = self.sys.read();
                 for &target_pid in &target_pids {
@@ -1872,8 +1818,8 @@ impl TelemetryEngine {
                 }
             }
 
-            // Update process commit memory charge every 10 ticks (1s)
-            if has_process_targets && tick_counter % 10 == 1 {
+            // Update process commit memory charge every 10 samples
+            if has_process_targets && sample_counter % 10 == 1 {
                 for &target_pid in &target_pids {
                     if target_pid > 0 {
                         #[cfg(windows)]
@@ -1902,8 +1848,8 @@ impl TelemetryEngine {
             }
 
             // Refresh CPU & process telemetry with ultra-low overhead (500ms cadence respects sysinfo MINIMUM_CPU_UPDATE_INTERVAL)
-            let should_refresh_procs = tick_counter % 5 == 1;
-            let should_refresh_mem = tick_counter % 10 == 1;
+            let should_refresh_procs = sample_counter % 5 == 1;
+            let should_refresh_mem = sample_counter % 10 == 1;
             if should_refresh_mem || (has_process_targets && should_refresh_procs) {
                 let mut sys = self.sys.write();
                 if should_refresh_mem {
@@ -1948,21 +1894,10 @@ impl TelemetryEngine {
                                 // In Windows GetSystemTimes, kernel time includes idle time
                                 let active_kernel = dk.saturating_sub(di);
                                 let active_total = active_kernel.saturating_add(du);
-                                let raw_total_pct = ((active_total as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
-                                let pdh_util = *self.os_cpu_utility.read();
-                                let total_pct = pdh_util.unwrap_or(raw_total_pct).clamp(0.0, 100.0);
-
-                                if active_total > 0 {
-                                    let user_ratio = du as f32 / active_total as f32;
-                                    let kernel_ratio = active_kernel as f32 / active_total as f32;
-                                    cached_os_cpu = (
-                                        total_pct,
-                                        (total_pct * user_ratio).clamp(0.0, 100.0),
-                                        (total_pct * kernel_ratio).clamp(0.0, 100.0),
-                                    );
-                                } else {
-                                    cached_os_cpu = (total_pct, 0.0, 0.0);
-                                }
+                                let total_pct = ((active_total as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
+                                let user_pct = ((du as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
+                                let kernel_pct = ((active_kernel as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
+                                cached_os_cpu = (total_pct, user_pct, kernel_pct);
                             }
                         }
                         prev_sys_times = Some((i, k, u));
@@ -1982,14 +1917,14 @@ impl TelemetryEngine {
             let num_cpus = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(1) as f32;
-            if tick_counter % 5 == 1 {
+            if sample_counter % 5 == 1 {
                 cached_fg_pid = self.get_foreground_pid();
             }
             let fg_pid = cached_fg_pid;
 
-            // Sample live network throughput across Ethernet / Wi-Fi adapters every 10 ticks (1s)
+            // Sample live network throughput across Ethernet / Wi-Fi adapters every 10 samples
             let net_rates = {
-                let should_refresh_net = tick_counter % 10 == 1;
+                let should_refresh_net = sample_counter % 10 == 1;
                 if should_refresh_net {
                     let mut net_guard = self.networks.write();
                     net_guard.refresh();
@@ -2047,7 +1982,7 @@ impl TelemetryEngine {
             for &target_pid in &target_pids {
                 let sample = if target_pid == 0 {
                     #[cfg(windows)]
-                    let (_proc_count, thread_count, handle_count, commit_bytes) = if tick_counter % 10 == 1 || cached_global_threads == 0 {
+                    let (_proc_count, thread_count, handle_count, commit_bytes) = if sample_counter % 10 == 1 || cached_global_threads == 0 {
                         let (p, t, h, c) = get_os_performance_info().unwrap_or((sys.processes().len() as u32, 1000, 50000, sys.used_memory()));
                         cached_global_threads = t;
                         cached_global_handles = h;
@@ -2199,7 +2134,7 @@ impl TelemetryEngine {
     }
 
     pub async fn run_process_refresh_loop(&self) {
-        let mut interval = tokio::time::interval(Duration::from_millis(15000));
+        let mut interval = tokio::time::interval(Duration::from_millis(20000));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut tick: u64 = 0;
         loop {
