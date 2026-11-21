@@ -71,6 +71,10 @@ pub struct TelemetrySample {
     #[serde(default)]
     pub net_wifi_sent_bytes_sec: u64,
     #[serde(default)]
+    pub net_virt_recv_bytes_sec: u64,
+    #[serde(default)]
+    pub net_virt_sent_bytes_sec: u64,
+    #[serde(default)]
     pub self_memory_rss_bytes: u64,
     #[serde(default)]
     pub tree_process_count: u32,

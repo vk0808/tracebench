@@ -35,6 +35,8 @@ export interface TelemetrySample {
   net_eth_sent_bytes_sec?: number;
   net_wifi_recv_bytes_sec?: number;
   net_wifi_sent_bytes_sec?: number;
+  net_virt_recv_bytes_sec?: number;
+  net_virt_sent_bytes_sec?: number;
   self_memory_rss_bytes?: number;
   tree_process_count?: number;
   gpu_util_pct?: number;

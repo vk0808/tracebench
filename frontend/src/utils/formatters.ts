@@ -21,12 +21,15 @@ export function formatBytes(bytes: number | null | undefined, options: FormatOpt
   if (bytes === null || bytes === undefined || isNaN(bytes) || bytes <= 0) {
     return '0 B';
   }
+  if (bytes < 1) {
+    return `${bytes.toFixed(1)} B`;
+  }
 
   const { decimals = 1, fixedDecimals = false } = options;
   const k = 1024;
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
 
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  const i = Math.max(0, Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1));
   const val = bytes / Math.pow(k, i);
 
   if (i === 0) {
@@ -45,12 +48,15 @@ export function formatBytesRate(bytesPerSec: number | null | undefined, options:
   if (bytesPerSec === null || bytesPerSec === undefined || isNaN(bytesPerSec) || bytesPerSec <= 0) {
     return '0 B/s';
   }
+  if (bytesPerSec < 1) {
+    return `${bytesPerSec.toFixed(1)} B/s`;
+  }
 
   const { decimals = 1, fixedDecimals = false } = options;
   const k = 1024;
   const sizes = ['B/s', 'KB/s', 'MB/s', 'GB/s', 'TB/s'];
 
-  const i = Math.min(Math.floor(Math.log(bytesPerSec) / Math.log(k)), sizes.length - 1);
+  const i = Math.max(0, Math.min(Math.floor(Math.log(bytesPerSec) / Math.log(k)), sizes.length - 1));
   const val = bytesPerSec / Math.pow(k, i);
 
   if (i === 0) {

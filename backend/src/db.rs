@@ -88,6 +88,8 @@ impl Database {
         let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN net_eth_sent_bytes_sec INTEGER DEFAULT 0;", []);
         let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN net_wifi_recv_bytes_sec INTEGER DEFAULT 0;", []);
         let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN net_wifi_sent_bytes_sec INTEGER DEFAULT 0;", []);
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN net_virt_recv_bytes_sec INTEGER DEFAULT 0;", []);
+        let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN net_virt_sent_bytes_sec INTEGER DEFAULT 0;", []);
         let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN self_memory_rss_bytes INTEGER DEFAULT 0;", []);
         let _ = conn.execute("ALTER TABLE telemetry_samples ADD COLUMN tree_process_count INTEGER DEFAULT 1;", []);
 
@@ -220,10 +222,11 @@ impl Database {
                     net_recv_bytes_sec, net_sent_bytes_sec,
                     net_eth_recv_bytes_sec, net_eth_sent_bytes_sec,
                     net_wifi_recv_bytes_sec, net_wifi_sent_bytes_sec,
+                    net_virt_recv_bytes_sec, net_virt_sent_bytes_sec,
                     self_memory_rss_bytes, tree_process_count,
                     gpu_util_pct, gpu_mem_bytes,
                     thread_count, handle_count
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             )?;
 
             for s in samples {
@@ -246,6 +249,8 @@ impl Database {
                     s.net_eth_sent_bytes_sec,
                     s.net_wifi_recv_bytes_sec,
                     s.net_wifi_sent_bytes_sec,
+                    s.net_virt_recv_bytes_sec,
+                    s.net_virt_sent_bytes_sec,
                     s.self_memory_rss_bytes,
                     s.tree_process_count,
                     s.gpu_util_pct,
@@ -398,7 +403,8 @@ impl Database {
             thread_count, handle_count,
             COALESCE(net_eth_recv_bytes_sec, 0), COALESCE(net_eth_sent_bytes_sec, 0),
             COALESCE(net_wifi_recv_bytes_sec, 0), COALESCE(net_wifi_sent_bytes_sec, 0),
-            COALESCE(self_memory_rss_bytes, 0), COALESCE(tree_process_count, 1)
+            COALESCE(self_memory_rss_bytes, 0), COALESCE(tree_process_count, 1),
+            COALESCE(net_virt_recv_bytes_sec, 0), COALESCE(net_virt_sent_bytes_sec, 0)
          FROM telemetry_samples
          WHERE session_id = ?1
            AND (?2 IS NULL OR timestamp_ms >= ?2)
@@ -433,6 +439,8 @@ impl Database {
                 net_wifi_sent_bytes_sec: row.get(22)?,
                 self_memory_rss_bytes: row.get(23)?,
                 tree_process_count: row.get(24)?,
+                net_virt_recv_bytes_sec: row.get(25)?,
+                net_virt_sent_bytes_sec: row.get(26)?,
             })
         })?;
 

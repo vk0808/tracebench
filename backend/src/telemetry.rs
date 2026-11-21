@@ -303,6 +303,8 @@ pub struct NetworkTotals {
     pub eth_tx: u64,
     pub wifi_rx: u64,
     pub wifi_tx: u64,
+    pub virt_rx: u64,
+    pub virt_tx: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -313,6 +315,8 @@ pub struct LiveNetRates {
     pub eth_tx: u64,
     pub wifi_rx: u64,
     pub wifi_tx: u64,
+    pub virt_rx: u64,
+    pub virt_tx: u64,
 }
 
 pub struct ActiveSessionState {
@@ -336,6 +340,7 @@ pub struct TelemetryEngine {
     pub static_proc_cache: Arc<RwLock<HashMap<u32, (String, String, Vec<String>)>>>,
     pub networks: Arc<RwLock<Networks>>,
     pub net_metrics: Arc<RwLock<(Instant, NetworkTotals, LiveNetRates)>>,
+    pub per_iface_metrics: Arc<RwLock<(Instant, HashMap<String, (u64, u64)>, HashMap<String, (u64, u64)>)>>,
     pub gpu_metrics: Arc<RwLock<(f32, u64)>>,
     pub gpu_name: String,
     pub serial_ports_cache: Arc<RwLock<(Instant, Vec<String>)>>,
@@ -589,7 +594,27 @@ pub fn classify_interface(name: &str) -> &'static str {
     let lower = name.to_lowercase();
     if lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("wlan") || lower.contains("wireless") || lower.contains("802.11") {
         "wifi"
-    } else if lower.contains("vethernet") || lower.contains("virtual") || lower.contains("vmware") || lower.contains("vbox") || lower.contains("hyper-v") || lower.contains("wsl") || lower.contains("tailscale") || lower.contains("zerotier") {
+    } else if lower.contains("vethernet")
+        || lower.contains("virtual")
+        || lower.contains("vmware")
+        || lower.contains("vbox")
+        || lower.contains("hyper-v")
+        || lower.contains("wsl")
+        || lower.contains("tailscale")
+        || lower.contains("zerotier")
+        || lower.contains("openvpn")
+        || lower.contains("wintun")
+        || lower.contains("wireguard")
+        || lower.contains("tap-")
+        || lower.contains("tun")
+        || lower.contains("vpn")
+        || lower.contains("anyconnect")
+        || lower.contains("fortinet")
+        || lower.contains("teredo")
+        || lower.contains("isatap")
+        || lower.contains("npcap")
+        || lower.contains("bridge")
+    {
         "virtual"
     } else if lower.contains("loopback") || lower == "lo" || lower.starts_with("lo0") {
         "loopback"
@@ -712,9 +737,17 @@ impl TelemetryEngine {
             } else if kind == "ethernet" {
                 init_totals.eth_rx += rx;
                 init_totals.eth_tx += tx;
+            } else if kind == "virtual" {
+                init_totals.virt_rx += rx;
+                init_totals.virt_tx += tx;
             }
         }
+        let mut init_per_iface = HashMap::new();
+        for (iface, data) in networks.iter() {
+            init_per_iface.insert(iface.clone(), (data.received(), data.transmitted()));
+        }
         let net_metrics = Arc::new(RwLock::new((Instant::now(), init_totals, LiveNetRates::default())));
+        let per_iface_metrics = Arc::new(RwLock::new((Instant::now(), init_per_iface, HashMap::new())));
         let gpu_metrics = Arc::new(RwLock::new((0.0f32, 2147479552u64))); // Default to active system GPU
         let gpu_name = detect_gpu_adapter_name();
         let initial_serial_ports = get_system_serial_ports();
@@ -733,6 +766,7 @@ impl TelemetryEngine {
             static_proc_cache: Arc::new(RwLock::new(HashMap::new())),
             networks: Arc::new(RwLock::new(networks)),
             net_metrics,
+            per_iface_metrics,
             gpu_metrics: gpu_metrics.clone(),
             gpu_name,
             serial_ports_cache,
@@ -793,15 +827,20 @@ impl TelemetryEngine {
         {
             let net = self.networks.read();
             let net_guard = self.net_metrics.read();
+            let per_iface = self.per_iface_metrics.read();
             let rates = net_guard.2;
             for (name, data) in net.iter() {
                 let iface_type = classify_interface(name).to_string();
-                let (rx_rate, tx_rate) = if iface_type == "wifi" {
+                let (rx_rate, tx_rate) = if let Some(&(r, t)) = per_iface.2.get(name) {
+                    (r, t)
+                } else if iface_type == "wifi" {
                     (rates.wifi_rx, rates.wifi_tx)
                 } else if iface_type == "ethernet" {
                     (rates.eth_rx, rates.eth_tx)
+                } else if iface_type == "virtual" {
+                    (rates.virt_rx, rates.virt_tx)
                 } else {
-                    (rates.total_rx, rates.total_tx)
+                    (0, 0)
                 };
 
                 network_interfaces.push(NetworkInterfaceInfo {
@@ -1917,9 +1956,11 @@ impl TelemetryEngine {
                     let mut net_guard = self.networks.write();
                     net_guard.refresh();
                     let mut cur_totals = NetworkTotals::default();
+                    let mut cur_per_iface: HashMap<String, (u64, u64)> = HashMap::new();
                     for (iface, data) in net_guard.iter() {
                         let rx = data.received();
                         let tx = data.transmitted();
+                        cur_per_iface.insert(iface.clone(), (rx, tx));
                         let kind = classify_interface(iface);
                         cur_totals.total_rx += rx;
                         cur_totals.total_tx += tx;
@@ -1929,6 +1970,9 @@ impl TelemetryEngine {
                         } else if kind == "ethernet" {
                             cur_totals.eth_rx += rx;
                             cur_totals.eth_tx += tx;
+                        } else if kind == "virtual" {
+                            cur_totals.virt_rx += rx;
+                            cur_totals.virt_tx += tx;
                         }
                     }
                     let mut state = self.net_metrics.write();
@@ -1942,6 +1986,21 @@ impl TelemetryEngine {
                         let eth_tx_rate = if elapsed > 0.0 { (cur_totals.eth_tx.saturating_sub(prev.eth_tx) as f64 / elapsed) as u64 } else { 0 };
                         let wifi_rx_rate = if elapsed > 0.0 { (cur_totals.wifi_rx.saturating_sub(prev.wifi_rx) as f64 / elapsed) as u64 } else { 0 };
                         let wifi_tx_rate = if elapsed > 0.0 { (cur_totals.wifi_tx.saturating_sub(prev.wifi_tx) as f64 / elapsed) as u64 } else { 0 };
+                        let virt_rx_rate = if elapsed > 0.0 { (cur_totals.virt_rx.saturating_sub(prev.virt_rx) as f64 / elapsed) as u64 } else { 0 };
+                        let virt_tx_rate = if elapsed > 0.0 { (cur_totals.virt_tx.saturating_sub(prev.virt_tx) as f64 / elapsed) as u64 } else { 0 };
+
+                        {
+                            let mut per_state = self.per_iface_metrics.write();
+                            let mut new_per_rates = HashMap::new();
+                            for (iface, &(rx, tx)) in &cur_per_iface {
+                                if let Some(&(prx, ptx)) = per_state.1.get(iface) {
+                                    let r = (rx.saturating_sub(prx) as f64 / elapsed) as u64;
+                                    let t = (tx.saturating_sub(ptx) as f64 / elapsed) as u64;
+                                    new_per_rates.insert(iface.clone(), (r, t));
+                                }
+                            }
+                            *per_state = (now, cur_per_iface, new_per_rates);
+                        }
 
                         let new_rates = LiveNetRates {
                             total_rx: rx_rate,
@@ -1950,6 +2009,8 @@ impl TelemetryEngine {
                             eth_tx: eth_tx_rate,
                             wifi_rx: wifi_rx_rate,
                             wifi_tx: wifi_tx_rate,
+                            virt_rx: virt_rx_rate,
+                            virt_tx: virt_tx_rate,
                         };
                         *state = (now, cur_totals, new_rates);
                         new_rates
@@ -2004,6 +2065,8 @@ impl TelemetryEngine {
                         net_eth_sent_bytes_sec: net_rates.eth_tx,
                         net_wifi_recv_bytes_sec: net_rates.wifi_rx,
                         net_wifi_sent_bytes_sec: net_rates.wifi_tx,
+                        net_virt_recv_bytes_sec: net_rates.virt_rx,
+                        net_virt_sent_bytes_sec: net_rates.virt_tx,
                         self_memory_rss_bytes: used_mem,
                         tree_process_count: sys.processes().len() as u32,
                         gpu_util_pct: live_gpu_util,
@@ -2067,6 +2130,8 @@ impl TelemetryEngine {
                         net_eth_sent_bytes_sec: net_rates.eth_tx,
                         net_wifi_recv_bytes_sec: net_rates.wifi_rx,
                         net_wifi_sent_bytes_sec: net_rates.wifi_tx,
+                        net_virt_recv_bytes_sec: net_rates.virt_rx,
+                        net_virt_sent_bytes_sec: net_rates.virt_tx,
                         self_memory_rss_bytes: self_rss,
                         tree_process_count: tree_proc_count,
                         gpu_util_pct: live_gpu_util,

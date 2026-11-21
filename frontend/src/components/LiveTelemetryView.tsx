@@ -134,6 +134,22 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
     return { rx, tx };
   }, [hardwareInfo]);
 
+  const virtualThroughput = useMemo(() => {
+    if (!hardwareInfo?.network_interfaces) return { rx: 0, tx: 0, count: 0 };
+    let rx = 0;
+    let tx = 0;
+    let count = 0;
+    for (const iface of hardwareInfo.network_interfaces) {
+      const type = (iface.interface_type || '').toLowerCase();
+      if (type === 'virtual') {
+        rx += iface.current_recv_bytes_sec || 0;
+        tx += iface.current_sent_bytes_sec || 0;
+        count += 1;
+      }
+    }
+    return { rx, tx, count };
+  }, [hardwareInfo]);
+
   // Target Selector Dropdown / Search Modal State
   const [showPicker, setShowPicker] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
@@ -460,8 +476,16 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5 rounded-xl">
             <Wifi size={13} className="text-amber-500" />
             <span className="text-[10px] uppercase font-bold text-slate-400">Wi-Fi:</span>
-            <span className="font-bold text-slate-800 dark:text-slate-200">
-              ↓ {formatBytesRate(activeSample?.net_wifi_recv_bytes_sec ?? (wifiThroughput.rx > 0 ? wifiThroughput.rx : (activeSample?.net_recv_bytes_sec || 0)))}  ↑ {formatBytesRate(activeSample?.net_wifi_sent_bytes_sec ?? (wifiThroughput.tx > 0 ? wifiThroughput.tx : (activeSample?.net_sent_bytes_sec || 0)))}
+            <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+              ↓ {formatBytesRate(activeSample?.net_wifi_recv_bytes_sec ?? wifiThroughput.rx)}  ↑ {formatBytesRate(activeSample?.net_wifi_sent_bytes_sec ?? wifiThroughput.tx)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5 rounded-xl">
+            <Layers size={13} className="text-violet-500" />
+            <span className="text-[10px] uppercase font-bold text-slate-400">Virtual ({virtualThroughput.count}):</span>
+            <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+              ↓ {formatBytesRate(activeSample?.net_virt_recv_bytes_sec ?? virtualThroughput.rx)}  ↑ {formatBytesRate(activeSample?.net_virt_sent_bytes_sec ?? virtualThroughput.tx)}
             </span>
           </div>
 
@@ -840,7 +864,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           datasets={[
             {
               label: 'Ethernet RX (Down)',
-              data: visibleSamples.map((s) => s.net_eth_recv_bytes_sec ?? (s.net_recv_bytes_sec || 0)),
+              data: visibleSamples.map((s) => s.net_eth_recv_bytes_sec ?? 0),
               borderColor: '#06b6d4',
               backgroundColor: 'rgba(6, 182, 212, 0.08)',
               fill: true,
@@ -848,13 +872,12 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             },
             {
               label: 'Ethernet TX (Up)',
-              data: visibleSamples.map((s) => s.net_eth_sent_bytes_sec ?? (s.net_sent_bytes_sec || 0)),
+              data: visibleSamples.map((s) => s.net_eth_sent_bytes_sec ?? 0),
               borderColor: '#0284c7',
               fill: false,
               borderWidth: 2,
             },
           ]}
-          onHoverTimeIndex={setHoveredTimeIndex}
           isMaximized={maximizedCard === 'ethernet'}
           onToggleMaximize={() =>
             setMaximizedCard(maximizedCard === 'ethernet' ? null : 'ethernet')
@@ -868,14 +891,14 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           labels={labels}
           currentValue={
             activeSample
-              ? `↓ ${formatBytesRate(activeSample.net_wifi_recv_bytes_sec ?? (wifiThroughput.rx > 0 ? wifiThroughput.rx : (activeSample.net_recv_bytes_sec || 0)))} | ↑ ${formatBytesRate(activeSample.net_wifi_sent_bytes_sec ?? (wifiThroughput.tx > 0 ? wifiThroughput.tx : (activeSample.net_sent_bytes_sec || 0)))}`
+              ? `↓ ${formatBytesRate(activeSample.net_wifi_recv_bytes_sec ?? wifiThroughput.rx)} | ↑ ${formatBytesRate(activeSample.net_wifi_sent_bytes_sec ?? wifiThroughput.tx)}`
               : '0 B/s'
           }
           unit="bytesRate"
           datasets={[
             {
               label: 'Wi-Fi RX (Down)',
-              data: visibleSamples.map((s) => s.net_wifi_recv_bytes_sec ?? (s.net_recv_bytes_sec || 0)),
+              data: visibleSamples.map((s) => s.net_wifi_recv_bytes_sec ?? 0),
               borderColor: '#f59e0b',
               backgroundColor: 'rgba(245, 158, 11, 0.08)',
               fill: true,
@@ -883,13 +906,12 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             },
             {
               label: 'Wi-Fi TX (Up)',
-              data: visibleSamples.map((s) => s.net_wifi_sent_bytes_sec ?? (s.net_sent_bytes_sec || 0)),
+              data: visibleSamples.map((s) => s.net_wifi_sent_bytes_sec ?? 0),
               borderColor: '#ea580c',
               fill: false,
               borderWidth: 2,
             },
           ]}
-          onHoverTimeIndex={setHoveredTimeIndex}
           isMaximized={maximizedCard === 'wifi'}
           onToggleMaximize={() =>
             setMaximizedCard(maximizedCard === 'wifi' ? null : 'wifi')
@@ -897,9 +919,43 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           isDarkTheme={isDarkTheme}
         />
 
-        {/* 6. GPU Acceleration & Video RAM */}
+        {/* 7. Virtual Drivers & VPN Throughput (Hyper-V, VMware, WSL, OpenVPN, WireGuard, Tailscale) */}
         <MetricCard
-          title={gpuFilter === 'ALL' ? 'GPU Acceleration Engine & Dedicated VRAM' : `${gpuFilter} Telemetry`}
+          title="Virtual Drivers & VPN Throughput"
+          labels={labels}
+          currentValue={
+            activeSample
+              ? `↓ ${formatBytesRate(activeSample.net_virt_recv_bytes_sec ?? virtualThroughput.rx)} | ↑ ${formatBytesRate(activeSample.net_virt_sent_bytes_sec ?? virtualThroughput.tx)}`
+              : '0 B/s'
+          }
+          unit="bytesRate"
+          datasets={[
+            {
+              label: 'Virtual RX (Down)',
+              data: visibleSamples.map((s) => s.net_virt_recv_bytes_sec ?? 0),
+              borderColor: '#8b5cf6',
+              backgroundColor: 'rgba(139, 92, 246, 0.08)',
+              fill: true,
+              borderWidth: 2,
+            },
+            {
+              label: 'Virtual TX (Up)',
+              data: visibleSamples.map((s) => s.net_virt_sent_bytes_sec ?? 0),
+              borderColor: '#d946ef',
+              fill: false,
+              borderWidth: 2,
+            },
+          ]}
+          isMaximized={maximizedCard === 'virtual'}
+          onToggleMaximize={() =>
+            setMaximizedCard(maximizedCard === 'virtual' ? null : 'virtual')
+          }
+          isDarkTheme={isDarkTheme}
+        />
+
+        {/* 8. GPU Acceleration & Video RAM */}
+        <MetricCard
+          title={gpuFilter === 'ALL' ? 'GPU Acceleration Engine' : `${gpuFilter} Telemetry`}
           labels={labels}
           currentValue={
             activeSample
@@ -911,6 +967,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-0.5 px-2 rounded-xl border border-slate-200/80 dark:border-slate-800 text-[11px] font-mono">
               <Tv size={11} className="text-purple-500" />
               <select
+                aria-label="Filter GPU Adapter"
                 value={gpuFilter}
                 onChange={(e) => setGpuFilter(e.target.value)}
                 className="bg-transparent text-slate-700 dark:text-slate-300 font-semibold cursor-pointer outline-none text-[11px]"
@@ -933,16 +990,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
               fill: true,
               borderWidth: 2,
             },
-            {
-              label: 'Dedicated VRAM (MB)',
-              data: visibleSamples.map((s) => Number(((s.gpu_mem_bytes || 0) / (1024 * 1024)).toFixed(0))),
-              borderColor: colors.gpuMem,
-              fill: false,
-              borderDash: [4, 4],
-              borderWidth: 1.5,
-            },
           ]}
-          onHoverTimeIndex={setHoveredTimeIndex}
           isMaximized={maximizedCard === 'gpu'}
           onToggleMaximize={() =>
             setMaximizedCard(maximizedCard === 'gpu' ? null : 'gpu')
@@ -950,6 +998,74 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           isDarkTheme={isDarkTheme}
         />
       </div>
+
+      {/* Per-Adapter Network & Virtual Driver Breakdown Table */}
+      {hardwareInfo?.network_interfaces && hardwareInfo.network_interfaces.length > 0 && (
+        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Layers size={15} className="text-violet-500" aria-hidden="true" />
+              <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                Physical NICs &amp; Virtual Driver Adapters ({hardwareInfo.network_interfaces.length})
+              </h3>
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+              Per-Adapter Live RX/TX &amp; Cumulative Counters
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider font-mono">
+                  <th className="py-2.5 px-4">Driver / Interface Name</th>
+                  <th className="py-2.5 px-4">Class</th>
+                  <th className="py-2.5 px-4">Live RX (Down)</th>
+                  <th className="py-2.5 px-4">Live TX (Up)</th>
+                  <th className="py-2.5 px-4">Total Received</th>
+                  <th className="py-2.5 px-4">Total Transmitted</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-mono">
+                {hardwareInfo.network_interfaces.map((iface) => {
+                  const t = (iface.interface_type || 'ethernet').toLowerCase();
+                  const badgeStyle =
+                    t === 'virtual'
+                      ? 'bg-violet-100 text-violet-800 dark:bg-violet-950/70 dark:text-violet-300 border-violet-200 dark:border-violet-800'
+                      : t === 'wifi'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                      : t === 'loopback'
+                      ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                      : 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/70 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800';
+                  return (
+                    <tr key={iface.name} className="hover:bg-slate-50 dark:hover:bg-slate-900/40">
+                      <td className="py-2 px-4 font-semibold text-slate-800 dark:text-slate-200">
+                        {iface.name}
+                      </td>
+                      <td className="py-2 px-4">
+                        <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${badgeStyle}`}>
+                          {t}
+                        </span>
+                      </td>
+                      <td className="py-2 px-4 text-cyan-600 dark:text-cyan-400 tabular-nums">
+                        {formatBytesRate(iface.current_recv_bytes_sec)}
+                      </td>
+                      <td className="py-2 px-4 text-blue-600 dark:text-blue-400 tabular-nums">
+                        {formatBytesRate(iface.current_sent_bytes_sec)}
+                      </td>
+                      <td className="py-2 px-4 text-slate-600 dark:text-slate-300 tabular-nums">
+                        {formatBytes(iface.total_received_bytes)}
+                      </td>
+                      <td className="py-2 px-4 text-slate-600 dark:text-slate-300 tabular-nums">
+                        {formatBytes(iface.total_transmitted_bytes)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Target App Picker Dialog Modal */}
       {showPicker && (
