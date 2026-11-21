@@ -591,7 +591,7 @@ pub fn classify_interface(name: &str) -> &'static str {
         "wifi"
     } else if lower.contains("vethernet") || lower.contains("virtual") || lower.contains("vmware") || lower.contains("vbox") || lower.contains("hyper-v") || lower.contains("wsl") || lower.contains("tailscale") || lower.contains("zerotier") {
         "virtual"
-    } else if lower.contains("loopback") || lower.contains("lo") {
+    } else if lower.contains("loopback") || lower == "lo" || lower.starts_with("lo0") {
         "loopback"
     } else {
         "ethernet"
@@ -1886,19 +1886,7 @@ impl TelemetryEngine {
                         let k = to_u64(kernel);
                         let u = to_u64(user);
                         if let Some((pi, pk, pu)) = prev_sys_times {
-                            let di = i.saturating_sub(pi);
-                            let dk = k.saturating_sub(pk);
-                            let du = u.saturating_sub(pu);
-                            let total_sys = dk.saturating_add(du);
-                            if total_sys > 0 {
-                                // In Windows GetSystemTimes, kernel time includes idle time
-                                let active_kernel = dk.saturating_sub(di);
-                                let active_total = active_kernel.saturating_add(du);
-                                let total_pct = ((active_total as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
-                                let user_pct = ((du as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
-                                let kernel_pct = ((active_kernel as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
-                                cached_os_cpu = (total_pct, user_pct, kernel_pct);
-                            }
+                            cached_os_cpu = compute_windows_cpu_breakdown((pi, pk, pu), (i, k, u));
                         }
                         prev_sys_times = Some((i, k, u));
                     }
@@ -2457,5 +2445,96 @@ fn extract_icon_bmp(exe_path: &str) -> Option<Vec<u8>> {
         out.extend_from_slice(&pixels);
 
         Some(out)
+    }
+}
+
+/// Computes (total_pct, user_pct, kernel_pct) from Windows GetSystemTimes (idle, kernel, user) deltas.
+/// Note: In Windows GetSystemTimes, `kernel` includes `idle`, so active kernel = delta_kernel - delta_idle.
+pub fn compute_windows_cpu_breakdown(prev: (u64, u64, u64), curr: (u64, u64, u64)) -> (f32, f32, f32) {
+    let di = curr.0.saturating_sub(prev.0);
+    let dk = curr.1.saturating_sub(prev.1);
+    let du = curr.2.saturating_sub(prev.2);
+    let total_sys = dk.saturating_add(du);
+    if total_sys == 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let active_kernel = dk.saturating_sub(di);
+    let active_total = active_kernel.saturating_add(du);
+    let total_pct = ((active_total as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
+    let user_pct = ((du as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
+    let kernel_pct = ((active_kernel as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
+    (total_pct, user_pct, kernel_pct)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_windows_cpu_breakdown_exact_math() {
+        // Suppose 1000 ticks elapsed total: 700 kernel (of which 500 idle => 200 active kernel), 300 user
+        let prev = (1000, 2000, 3000);
+        let curr = (1500, 2700, 3300);
+        let (total, user, kernel) = compute_windows_cpu_breakdown(prev, curr);
+        assert!((total - 50.0).abs() < 0.01, "Expected 50% total, got {}", total);
+        assert!((user - 30.0).abs() < 0.01, "Expected 30% user, got {}", user);
+        assert!((kernel - 20.0).abs() < 0.01, "Expected 20% kernel, got {}", kernel);
+        assert!(((user + kernel) - total).abs() < 0.05);
+    }
+
+    #[test]
+    fn test_windows_cpu_breakdown_zero_delta() {
+        let (total, user, kernel) = compute_windows_cpu_breakdown((100, 200, 300), (100, 200, 300));
+        assert_eq!(total, 0.0);
+        assert_eq!(user, 0.0);
+        assert_eq!(kernel, 0.0);
+    }
+
+    #[test]
+    fn test_windows_cpu_breakdown_live_os_sanity() {
+        #[cfg(windows)]
+        {
+            let read_times = || -> (u64, u64, u64) {
+                let mut idle = win32_ffi::FILETIME::default();
+                let mut kernel = win32_ffi::FILETIME::default();
+                let mut user = win32_ffi::FILETIME::default();
+                let ok = unsafe { win32_ffi::GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+                assert_ne!(ok, 0, "GetSystemTimes must succeed");
+                let to_u64 = |ft: win32_ffi::FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+                (to_u64(idle), to_u64(kernel), to_u64(user))
+            };
+            let t1 = read_times();
+            std::thread::sleep(Duration::from_millis(500));
+            let t2 = read_times();
+            let (total, user, kernel) = compute_windows_cpu_breakdown(t1, t2);
+            assert!(total >= 0.0 && total <= 100.0);
+            assert!(user >= 0.0 && user <= total + 0.1);
+            assert!(kernel >= 0.0 && kernel <= total + 0.1);
+        }
+    }
+
+    #[test]
+    fn test_network_interface_classification() {
+        assert_eq!(classify_interface("Wi-Fi"), "wifi");
+        assert_eq!(classify_interface("wlan0"), "wifi");
+        assert_eq!(classify_interface("Ethernet"), "ethernet");
+        assert_eq!(classify_interface("Local Area Connection"), "ethernet");
+        assert_eq!(classify_interface("vEthernet (Default Switch)"), "virtual");
+        assert_eq!(classify_interface("Loopback Pseudo-Interface 1"), "loopback");
+    }
+
+    #[test]
+    fn test_icon_extraction_bounded_and_safe() {
+        #[cfg(windows)]
+        {
+            // Non-existent path returns None safely
+            assert!(extract_icon_bmp("C:\\nonexistent_path_xyz.exe").is_none());
+            // Windows notepad/explorer icon should extract cleanly and be <= 16KB BMP
+            if let Some(bytes) = extract_icon_bmp("C:\\Windows\\System32\\notepad.exe") {
+                assert!(bytes.len() > 54, "Valid BMP header expected");
+                assert!(bytes.len() <= 64 * 64 * 4 + 64, "Icon BMP must stay bounded <= 16KB");
+                assert_eq!(&bytes[0..2], b"BM");
+            }
+        }
     }
 }
