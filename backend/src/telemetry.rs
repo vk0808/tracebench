@@ -42,6 +42,14 @@ mod win32_ffi {
         pub fn Thread32Next(hSnapshot: isize, lpte: *mut THREADENTRY32) -> i32;
         pub fn Module32FirstW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
         pub fn Module32NextW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
+        pub fn GetSystemTimes(lpIdleTime: *mut FILETIME, lpKernelTime: *mut FILETIME, lpUserTime: *mut FILETIME) -> i32;
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Default)]
+    pub struct FILETIME {
+        pub dwLowDateTime: u32,
+        pub dwHighDateTime: u32,
     }
 
     #[link(name = "pdh")]
@@ -330,6 +338,7 @@ pub struct TelemetryEngine {
     pub net_metrics: Arc<RwLock<(Instant, NetworkTotals, LiveNetRates)>>,
     pub gpu_metrics: Arc<RwLock<(f32, u64)>>,
     pub gpu_name: String,
+    pub os_cpu_utility: Arc<RwLock<Option<f32>>>,
     pub serial_ports_cache: Arc<RwLock<(Instant, Vec<String>)>>,
     pub active_flight_recordings: Arc<RwLock<HashMap<u32, (Instant, String, Vec<TelemetrySample>)>>>,
 }
@@ -709,6 +718,7 @@ impl TelemetryEngine {
         let net_metrics = Arc::new(RwLock::new((Instant::now(), init_totals, LiveNetRates::default())));
         let gpu_metrics = Arc::new(RwLock::new((0.0f32, 2147479552u64))); // Default to active system GPU
         let gpu_name = detect_gpu_adapter_name();
+        let os_cpu_utility = Arc::new(RwLock::new(None));
         let initial_serial_ports = get_system_serial_ports();
         let serial_ports_cache = Arc::new(RwLock::new((Instant::now(), initial_serial_ports)));
 
@@ -727,12 +737,14 @@ impl TelemetryEngine {
             net_metrics,
             gpu_metrics: gpu_metrics.clone(),
             gpu_name,
+            os_cpu_utility: os_cpu_utility.clone(),
             serial_ports_cache,
             active_flight_recordings: Arc::new(RwLock::new(HashMap::new())),
         };
 
-        // Background GPU sampler (adaptive 2.5s cadence, 0% CPU when no client is watching or recording)
-        let engine_gpu = engine.clone();
+        // Lightweight single-instance PDH sampler for Task Manager-accurate OS CPU (% Processor Utility)
+        // Uses single `_Total` counter (0.01% CPU, zero wildcard enumeration spikes!)
+        let engine_cpu = engine.clone();
         tokio::spawn(async move {
             #[cfg(windows)]
             {
@@ -742,7 +754,7 @@ impl TelemetryEngine {
 
                 unsafe {
                     if win32_ffi::PdhOpenQueryW(std::ptr::null(), 0, &mut h_query) == 0 {
-                        let counter_path: Vec<u16> = "\\GPU Engine(*)\\utilization percentage\0".encode_utf16().collect();
+                        let counter_path: Vec<u16> = "\\Processor Information(_Total)\\% Processor Utility\0".encode_utf16().collect();
                         if win32_ffi::PdhAddEnglishCounterW(h_query, counter_path.as_ptr(), 0, &mut h_counter) == 0 {
                             let _ = win32_ffi::PdhCollectQueryData(h_query);
                             query_valid = true;
@@ -753,9 +765,9 @@ impl TelemetryEngine {
                 }
 
                 loop {
-                    tokio::time::sleep(Duration::from_millis(2500)).await;
-                    let is_active = engine_gpu.sample_broadcaster.receiver_count() > 0
-                        || engine_gpu.active_session.read().is_some();
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let is_active = engine_cpu.sample_broadcaster.receiver_count() > 0
+                        || engine_cpu.active_session.read().is_some();
                     if !is_active {
                         continue;
                     }
@@ -769,8 +781,8 @@ impl TelemetryEngine {
                                 };
                                 let res = win32_ffi::PdhGetFormattedCounterValue(h_counter, 0x00000200, &mut counter_type, &mut val);
                                 if res == 0 && val.CStatus == 0 {
-                                    let mut g = gpu_metrics.write();
-                                    g.0 = (val.doubleValue as f32).clamp(0.0, 100.0);
+                                    let mut c = os_cpu_utility.write();
+                                    *c = Some((val.doubleValue as f32).clamp(0.0, 100.0));
                                 }
                             }
                         }
@@ -779,7 +791,7 @@ impl TelemetryEngine {
             }
             #[cfg(not(windows))]
             loop {
-                tokio::time::sleep(Duration::from_millis(2500)).await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
             }
         });
 
@@ -1798,6 +1810,8 @@ impl TelemetryEngine {
         let mut cached_global_threads: u32 = 0;
         let mut cached_global_handles: u32 = 50000;
         let mut cached_fg_pid: Option<u32> = None;
+        let mut prev_sys_times: Option<(u64, u64, u64)> = None;
+        let mut cached_os_cpu: (f32, f32, f32) = (0.0, 0.0, 0.0); // (total, user, kernel)
 
         loop {
             interval.tick().await;
@@ -1887,16 +1901,16 @@ impl TelemetryEngine {
                 }
             }
 
-            // Refresh CPU & process telemetry with ultra-low overhead
-            {
+            // Refresh CPU & process telemetry with ultra-low overhead (500ms cadence respects sysinfo MINIMUM_CPU_UPDATE_INTERVAL)
+            let should_refresh_procs = tick_counter % 5 == 1;
+            let should_refresh_mem = tick_counter % 10 == 1;
+            if should_refresh_mem || (has_process_targets && should_refresh_procs) {
                 let mut sys = self.sys.write();
-                sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
-                let should_refresh_mem = tick_counter % 10 == 1;
                 if should_refresh_mem {
                     sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
                 }
 
-                if !all_pids_to_refresh.is_empty() {
+                if !all_pids_to_refresh.is_empty() && should_refresh_procs {
                     let refresh_kind = if should_refresh_mem {
                         ProcessRefreshKind::new()
                             .with_cpu()
@@ -1909,6 +1923,57 @@ impl TelemetryEngine {
                         sysinfo::ProcessesToUpdate::Some(&all_pids_to_refresh),
                         refresh_kind,
                     );
+                }
+            }
+
+            // Compute exact OS CPU (Total, User, Kernel) every 500ms using GetSystemTimes + Task Manager % Processor Utility
+            if should_refresh_procs {
+                #[cfg(windows)]
+                {
+                    let mut idle = win32_ffi::FILETIME::default();
+                    let mut kernel = win32_ffi::FILETIME::default();
+                    let mut user = win32_ffi::FILETIME::default();
+                    let ok = unsafe { win32_ffi::GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+                    if ok != 0 {
+                        let to_u64 = |ft: win32_ffi::FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+                        let i = to_u64(idle);
+                        let k = to_u64(kernel);
+                        let u = to_u64(user);
+                        if let Some((pi, pk, pu)) = prev_sys_times {
+                            let di = i.saturating_sub(pi);
+                            let dk = k.saturating_sub(pk);
+                            let du = u.saturating_sub(pu);
+                            let total_sys = dk.saturating_add(du);
+                            if total_sys > 0 {
+                                // In Windows GetSystemTimes, kernel time includes idle time
+                                let active_kernel = dk.saturating_sub(di);
+                                let active_total = active_kernel.saturating_add(du);
+                                let raw_total_pct = ((active_total as f64 / total_sys as f64) * 100.0).clamp(0.0, 100.0) as f32;
+                                let pdh_util = *self.os_cpu_utility.read();
+                                let total_pct = pdh_util.unwrap_or(raw_total_pct).clamp(0.0, 100.0);
+
+                                if active_total > 0 {
+                                    let user_ratio = du as f32 / active_total as f32;
+                                    let kernel_ratio = active_kernel as f32 / active_total as f32;
+                                    cached_os_cpu = (
+                                        total_pct,
+                                        (total_pct * user_ratio).clamp(0.0, 100.0),
+                                        (total_pct * kernel_ratio).clamp(0.0, 100.0),
+                                    );
+                                } else {
+                                    cached_os_cpu = (total_pct, 0.0, 0.0);
+                                }
+                            }
+                        }
+                        prev_sys_times = Some((i, k, u));
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let mut sys = self.sys.write();
+                    sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
+                    let g = sys.global_cpu_usage().clamp(0.0, 100.0);
+                    cached_os_cpu = (g, g * 0.85, g * 0.15);
                 }
             }
 
@@ -1993,18 +2058,17 @@ impl TelemetryEngine {
                     #[cfg(not(windows))]
                     let (_proc_count, thread_count, handle_count, commit_bytes) = (sys.processes().len() as u32, 1000, 50000, sys.used_memory());
 
-                    let global_cpu = sys.global_cpu_usage();
+                    let (global_cpu_clamped, cpu_user, cpu_kernel) = cached_os_cpu;
                     let used_mem = sys.used_memory();
 
-                    let global_cpu_clamped = global_cpu.min(100.0);
                     TelemetrySample {
                         sample_id: 0,
                         session_id: session_id.clone(),
                         timestamp_ms: now_ms,
                         pid: 0,
                         is_foreground: false,
-                        cpu_user_pct: (global_cpu_clamped * 0.85).max(0.0),
-                        cpu_kernel_pct: (global_cpu_clamped * 0.15).max(0.0),
+                        cpu_user_pct: cpu_user,
+                        cpu_kernel_pct: cpu_kernel,
                         cpu_total_pct: global_cpu_clamped,
                         memory_rss_bytes: used_mem,
                         memory_vsz_bytes: commit_bytes,

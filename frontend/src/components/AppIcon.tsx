@@ -78,6 +78,8 @@ export const AppIcon: React.FC<AppIconProps> = ({ name, pid, className = '', siz
         alt={name}
         width={size}
         height={size}
+        loading="lazy"
+        decoding="async"
         className={`object-contain inline-block rounded-xs shrink-0 ${className}`}
         onError={() => setImgFailed(true)}
       />
