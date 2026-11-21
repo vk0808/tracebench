@@ -91,6 +91,9 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   const [annotationText, setAnnotationText] = useState('');
   const [hardwareInfo, setHardwareInfo] = useState<HardwareSystemInfo | null>(null);
   const [netFilter, setNetFilter] = useState<string>('ALL');
+  const [ethFilter, setEthFilter] = useState<string>('ALL');
+  const [wifiFilter, setWifiFilter] = useState<string>('ALL');
+  const [virtFilter, setVirtFilter] = useState<string>('ALL');
   const [gpuFilter, setGpuFilter] = useState<string>('ALL');
 
   useEffect(() => {
@@ -103,6 +106,32 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
     }, 4000);
     return () => clearInterval(interval);
   }, [isActive]);
+
+  const ethernetInterfaces = useMemo(
+    () => (hardwareInfo?.network_interfaces || []).filter((i) => (i.interface_type || '').toLowerCase() === 'ethernet'),
+    [hardwareInfo]
+  );
+  const wifiInterfaces = useMemo(
+    () => (hardwareInfo?.network_interfaces || []).filter((i) => (i.interface_type || '').toLowerCase() === 'wifi'),
+    [hardwareInfo]
+  );
+  const virtualInterfaces = useMemo(
+    () => (hardwareInfo?.network_interfaces || []).filter((i) => (i.interface_type || '').toLowerCase() === 'virtual'),
+    [hardwareInfo]
+  );
+
+  const selectedEthIface = useMemo(
+    () => (ethFilter === 'ALL' ? null : ethernetInterfaces.find((i) => i.name === ethFilter) || null),
+    [ethFilter, ethernetInterfaces]
+  );
+  const selectedWifiIface = useMemo(
+    () => (wifiFilter === 'ALL' ? null : wifiInterfaces.find((i) => i.name === wifiFilter) || null),
+    [wifiFilter, wifiInterfaces]
+  );
+  const selectedVirtIface = useMemo(
+    () => (virtFilter === 'ALL' ? null : virtualInterfaces.find((i) => i.name === virtFilter) || null),
+    [virtFilter, virtualInterfaces]
+  );
 
   const ethernetThroughput = useMemo(() => {
     if (!hardwareInfo?.network_interfaces) return { rx: 0, tx: 0 };
@@ -853,18 +882,41 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
 
         {/* 5. Ethernet Network Throughput (Dedicated Graph) */}
         <MetricCard
-          title="Ethernet Network Throughput"
+          title={selectedEthIface ? `Ethernet (${selectedEthIface.name})` : 'Ethernet Network Throughput'}
           labels={labels}
           currentValue={
-            activeSample
+            selectedEthIface
+              ? `↓ ${formatBytesRate(selectedEthIface.current_recv_bytes_sec)} | ↑ ${formatBytesRate(selectedEthIface.current_sent_bytes_sec)}`
+              : activeSample
               ? `↓ ${formatBytesRate(activeSample.net_eth_recv_bytes_sec ?? ethernetThroughput.rx)} | ↑ ${formatBytesRate(activeSample.net_eth_sent_bytes_sec ?? ethernetThroughput.tx)}`
               : '0 B/s'
           }
           unit="bytesRate"
+          selector={
+            ethernetInterfaces.length > 0 ? (
+              <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-0.5 px-2 rounded-xl border border-slate-200/80 dark:border-slate-800 text-[11px] font-mono">
+                <select
+                  aria-label="Select Ethernet Adapter"
+                  value={ethFilter}
+                  onChange={(e) => setEthFilter(e.target.value)}
+                  className="bg-transparent text-slate-700 dark:text-slate-300 font-semibold cursor-pointer outline-none text-[11px] max-w-[140px]"
+                >
+                  <option value="ALL">All Ethernet ({ethernetInterfaces.length})</option>
+                  {ethernetInterfaces.map((iface) => (
+                    <option key={iface.name} value={iface.name}>
+                      {iface.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : undefined
+          }
           datasets={[
             {
               label: 'Ethernet RX (Down)',
-              data: visibleSamples.map((s) => s.net_eth_recv_bytes_sec ?? 0),
+              data: visibleSamples.map((s) =>
+                selectedEthIface ? selectedEthIface.current_recv_bytes_sec : (s.net_eth_recv_bytes_sec ?? 0)
+              ),
               borderColor: '#06b6d4',
               backgroundColor: 'rgba(6, 182, 212, 0.08)',
               fill: true,
@@ -872,7 +924,9 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             },
             {
               label: 'Ethernet TX (Up)',
-              data: visibleSamples.map((s) => s.net_eth_sent_bytes_sec ?? 0),
+              data: visibleSamples.map((s) =>
+                selectedEthIface ? selectedEthIface.current_sent_bytes_sec : (s.net_eth_sent_bytes_sec ?? 0)
+              ),
               borderColor: '#0284c7',
               fill: false,
               borderWidth: 2,
@@ -887,18 +941,41 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
 
         {/* 6. Wi-Fi Network Throughput (Dedicated Graph) */}
         <MetricCard
-          title="Wi-Fi Network Throughput"
+          title={selectedWifiIface ? `Wi-Fi (${selectedWifiIface.name})` : 'Wi-Fi Network Throughput'}
           labels={labels}
           currentValue={
-            activeSample
+            selectedWifiIface
+              ? `↓ ${formatBytesRate(selectedWifiIface.current_recv_bytes_sec)} | ↑ ${formatBytesRate(selectedWifiIface.current_sent_bytes_sec)}`
+              : activeSample
               ? `↓ ${formatBytesRate(activeSample.net_wifi_recv_bytes_sec ?? wifiThroughput.rx)} | ↑ ${formatBytesRate(activeSample.net_wifi_sent_bytes_sec ?? wifiThroughput.tx)}`
               : '0 B/s'
           }
           unit="bytesRate"
+          selector={
+            wifiInterfaces.length > 0 ? (
+              <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-0.5 px-2 rounded-xl border border-slate-200/80 dark:border-slate-800 text-[11px] font-mono">
+                <select
+                  aria-label="Select Wi-Fi Adapter"
+                  value={wifiFilter}
+                  onChange={(e) => setWifiFilter(e.target.value)}
+                  className="bg-transparent text-slate-700 dark:text-slate-300 font-semibold cursor-pointer outline-none text-[11px] max-w-[140px]"
+                >
+                  <option value="ALL">All Wi-Fi ({wifiInterfaces.length})</option>
+                  {wifiInterfaces.map((iface) => (
+                    <option key={iface.name} value={iface.name}>
+                      {iface.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : undefined
+          }
           datasets={[
             {
               label: 'Wi-Fi RX (Down)',
-              data: visibleSamples.map((s) => s.net_wifi_recv_bytes_sec ?? 0),
+              data: visibleSamples.map((s) =>
+                selectedWifiIface ? selectedWifiIface.current_recv_bytes_sec : (s.net_wifi_recv_bytes_sec ?? 0)
+              ),
               borderColor: '#f59e0b',
               backgroundColor: 'rgba(245, 158, 11, 0.08)',
               fill: true,
@@ -906,7 +983,9 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             },
             {
               label: 'Wi-Fi TX (Up)',
-              data: visibleSamples.map((s) => s.net_wifi_sent_bytes_sec ?? 0),
+              data: visibleSamples.map((s) =>
+                selectedWifiIface ? selectedWifiIface.current_sent_bytes_sec : (s.net_wifi_sent_bytes_sec ?? 0)
+              ),
               borderColor: '#ea580c',
               fill: false,
               borderWidth: 2,
@@ -921,18 +1000,41 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
 
         {/* 7. Virtual Drivers & VPN Throughput (Hyper-V, VMware, WSL, OpenVPN, WireGuard, Tailscale) */}
         <MetricCard
-          title="Virtual Drivers & VPN Throughput"
+          title={selectedVirtIface ? `Virtual (${selectedVirtIface.name})` : 'Virtual Drivers & VPN Throughput'}
           labels={labels}
           currentValue={
-            activeSample
+            selectedVirtIface
+              ? `↓ ${formatBytesRate(selectedVirtIface.current_recv_bytes_sec)} | ↑ ${formatBytesRate(selectedVirtIface.current_sent_bytes_sec)}`
+              : activeSample
               ? `↓ ${formatBytesRate(activeSample.net_virt_recv_bytes_sec ?? virtualThroughput.rx)} | ↑ ${formatBytesRate(activeSample.net_virt_sent_bytes_sec ?? virtualThroughput.tx)}`
               : '0 B/s'
           }
           unit="bytesRate"
+          selector={
+            virtualInterfaces.length > 0 ? (
+              <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900/80 p-0.5 px-2 rounded-xl border border-slate-200/80 dark:border-slate-800 text-[11px] font-mono">
+                <select
+                  aria-label="Select Virtual Adapter"
+                  value={virtFilter}
+                  onChange={(e) => setVirtFilter(e.target.value)}
+                  className="bg-transparent text-slate-700 dark:text-slate-300 font-semibold cursor-pointer outline-none text-[11px] max-w-[140px]"
+                >
+                  <option value="ALL">All Virtual ({virtualInterfaces.length})</option>
+                  {virtualInterfaces.map((iface) => (
+                    <option key={iface.name} value={iface.name}>
+                      {iface.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : undefined
+          }
           datasets={[
             {
               label: 'Virtual RX (Down)',
-              data: visibleSamples.map((s) => s.net_virt_recv_bytes_sec ?? 0),
+              data: visibleSamples.map((s) =>
+                selectedVirtIface ? selectedVirtIface.current_recv_bytes_sec : (s.net_virt_recv_bytes_sec ?? 0)
+              ),
               borderColor: '#8b5cf6',
               backgroundColor: 'rgba(139, 92, 246, 0.08)',
               fill: true,
@@ -940,7 +1042,9 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             },
             {
               label: 'Virtual TX (Up)',
-              data: visibleSamples.map((s) => s.net_virt_sent_bytes_sec ?? 0),
+              data: visibleSamples.map((s) =>
+                selectedVirtIface ? selectedVirtIface.current_sent_bytes_sec : (s.net_virt_sent_bytes_sec ?? 0)
+              ),
               borderColor: '#d946ef',
               fill: false,
               borderWidth: 2,

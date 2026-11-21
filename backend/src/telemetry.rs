@@ -341,6 +341,7 @@ pub struct TelemetryEngine {
     pub networks: Arc<RwLock<Networks>>,
     pub net_metrics: Arc<RwLock<(Instant, NetworkTotals, LiveNetRates)>>,
     pub per_iface_metrics: Arc<RwLock<(Instant, HashMap<String, (u64, u64)>, HashMap<String, (u64, u64)>)>>,
+    pub disk_io_rates: Arc<RwLock<(u64, u64)>>,
     pub gpu_metrics: Arc<RwLock<(f32, u64)>>,
     pub gpu_name: String,
     pub serial_ports_cache: Arc<RwLock<(Instant, Vec<String>)>>,
@@ -748,6 +749,7 @@ impl TelemetryEngine {
         }
         let net_metrics = Arc::new(RwLock::new((Instant::now(), init_totals, LiveNetRates::default())));
         let per_iface_metrics = Arc::new(RwLock::new((Instant::now(), init_per_iface, HashMap::new())));
+        let disk_io_rates = Arc::new(RwLock::new((0u64, 0u64)));
         let gpu_metrics = Arc::new(RwLock::new((0.0f32, 2147479552u64))); // Default to active system GPU
         let gpu_name = detect_gpu_adapter_name();
         let initial_serial_ports = get_system_serial_ports();
@@ -767,11 +769,64 @@ impl TelemetryEngine {
             networks: Arc::new(RwLock::new(networks)),
             net_metrics,
             per_iface_metrics,
+            disk_io_rates: disk_io_rates.clone(),
             gpu_metrics: gpu_metrics.clone(),
             gpu_name,
             serial_ports_cache,
             active_flight_recordings: Arc::new(RwLock::new(HashMap::new())),
         };
+
+        // Lightweight single-instance PDH sampler for system-wide Disk Read/Write B/s (non-wildcard _Total, ~0.01% CPU)
+        let engine_disk = engine.clone();
+        tokio::spawn(async move {
+            #[cfg(windows)]
+            {
+                let mut h_query: isize = 0;
+                let mut h_read: isize = 0;
+                let mut h_write: isize = 0;
+                let mut query_valid = false;
+
+                unsafe {
+                    if win32_ffi::PdhOpenQueryW(std::ptr::null(), 0, &mut h_query) == 0 {
+                        let p_read: Vec<u16> = "\\PhysicalDisk(_Total)\\Disk Read Bytes/sec\0".encode_utf16().collect();
+                        let p_write: Vec<u16> = "\\PhysicalDisk(_Total)\\Disk Write Bytes/sec\0".encode_utf16().collect();
+                        if win32_ffi::PdhAddEnglishCounterW(h_query, p_read.as_ptr(), 0, &mut h_read) == 0
+                            && win32_ffi::PdhAddEnglishCounterW(h_query, p_write.as_ptr(), 0, &mut h_write) == 0
+                        {
+                            let _ = win32_ffi::PdhCollectQueryData(h_query);
+                            query_valid = true;
+                        } else {
+                            win32_ffi::PdhCloseQuery(h_query);
+                        }
+                    }
+                }
+
+                loop {
+                    tokio::time::sleep(Duration::from_millis(1000)).await;
+                    let is_active = engine_disk.sample_broadcaster.receiver_count() > 0
+                        || engine_disk.active_session.read().is_some();
+                    if !is_active || !query_valid {
+                        continue;
+                    }
+                    unsafe {
+                        if win32_ffi::PdhCollectQueryData(h_query) == 0 {
+                            let mut ct = 0u32;
+                            let mut vr = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
+                            let mut vw = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
+                            let r_ok = win32_ffi::PdhGetFormattedCounterValue(h_read, 0x00000200, &mut ct, &mut vr);
+                            let w_ok = win32_ffi::PdhGetFormattedCounterValue(h_write, 0x00000200, &mut ct, &mut vw);
+                            let r_bytes = if r_ok == 0 && vr.CStatus == 0 { vr.doubleValue.max(0.0) as u64 } else { 0 };
+                            let w_bytes = if w_ok == 0 && vw.CStatus == 0 { vw.doubleValue.max(0.0) as u64 } else { 0 };
+                            *disk_io_rates.write() = (r_bytes, w_bytes);
+                        }
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            loop {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+            }
+        });
 
         let engine_clone = engine.clone();
         tokio::spawn(async move {
@@ -1793,6 +1848,7 @@ impl TelemetryEngine {
         let mut cached_tree_commit: HashMap<u32, u64> = HashMap::new();
         let mut cached_global_threads: u32 = 0;
         let mut cached_global_handles: u32 = 50000;
+        let mut cached_global_commit: u64 = 0;
         let mut cached_fg_pid: Option<u32> = None;
         let mut sys_times_window: VecDeque<(u64, u64, u64)> = VecDeque::with_capacity(12);
         let mut cached_os_cpu: (f32, f32, f32) = (0.0, 0.0, 0.0); // (total, user, kernel)
@@ -2035,15 +2091,18 @@ impl TelemetryEngine {
                         let (p, t, h, c) = get_os_performance_info().unwrap_or((sys.processes().len() as u32, 1000, 50000, sys.used_memory()));
                         cached_global_threads = t;
                         cached_global_handles = h;
+                        cached_global_commit = c;
                         (p, t, h, c)
                     } else {
-                        (sys.processes().len() as u32, cached_global_threads, cached_global_handles, sys.used_memory())
+                        let c = if cached_global_commit > 0 { cached_global_commit } else { sys.used_memory() };
+                        (sys.processes().len() as u32, cached_global_threads, cached_global_handles, c)
                     };
                     #[cfg(not(windows))]
                     let (_proc_count, thread_count, handle_count, commit_bytes) = (sys.processes().len() as u32, 1000, 50000, sys.used_memory());
 
                     let (global_cpu_clamped, cpu_user, cpu_kernel) = cached_os_cpu;
                     let used_mem = sys.used_memory();
+                    let (sys_disk_read, sys_disk_write) = *self.disk_io_rates.read();
 
                     TelemetrySample {
                         sample_id: 0,
@@ -2057,8 +2116,8 @@ impl TelemetryEngine {
                         memory_rss_bytes: used_mem,
                         memory_vsz_bytes: commit_bytes,
                         page_faults_per_sec: 0,
-                        disk_read_bytes_sec: 0,
-                        disk_write_bytes_sec: 0,
+                        disk_read_bytes_sec: sys_disk_read,
+                        disk_write_bytes_sec: sys_disk_write,
                         net_recv_bytes_sec: net_rates.total_rx,
                         net_sent_bytes_sec: net_rates.total_tx,
                         net_eth_recv_bytes_sec: net_rates.eth_rx,
