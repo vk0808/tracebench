@@ -45,11 +45,9 @@ export const RecordSetupModal: React.FC<RecordSetupModalProps> = ({
   const [testPurpose, setTestPurpose] = useState(
     targetPid === 0
       ? 'System-wide baseline telemetry profiling'
-      : `Performance and resource benchmarking for ${targetName}`
+      : `Performance and resource profiling for ${targetName}`
   );
-  const [testConditions, setTestConditions] = useState(
-    '100% AC Power, Ambient 22°C, Background applications closed'
-  );
+  const [testConditions, setTestConditions] = useState('');
   const [description, setDescription] = useState('');
   const [customKey, setCustomKey] = useState('');
   const [customVal, setCustomVal] = useState('');
