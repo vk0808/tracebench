@@ -342,6 +342,7 @@ pub struct TelemetryEngine {
     pub net_metrics: Arc<RwLock<(Instant, NetworkTotals, LiveNetRates)>>,
     pub per_iface_metrics: Arc<RwLock<(Instant, HashMap<String, (u64, u64)>, HashMap<String, (u64, u64)>)>>,
     pub disk_io_rates: Arc<RwLock<(u64, u64)>>,
+    pub pdh_os_cpu: Arc<RwLock<Option<(f32, f32, f32)>>>,
     pub gpu_metrics: Arc<RwLock<(f32, u64)>>,
     pub gpu_name: String,
     pub serial_ports_cache: Arc<RwLock<(Instant, Vec<String>)>>,
@@ -750,6 +751,7 @@ impl TelemetryEngine {
         let net_metrics = Arc::new(RwLock::new((Instant::now(), init_totals, LiveNetRates::default())));
         let per_iface_metrics = Arc::new(RwLock::new((Instant::now(), init_per_iface, HashMap::new())));
         let disk_io_rates = Arc::new(RwLock::new((0u64, 0u64)));
+        let pdh_os_cpu = Arc::new(RwLock::new(None));
         let gpu_metrics = Arc::new(RwLock::new((0.0f32, 2147479552u64))); // Default to active system GPU
         let gpu_name = detect_gpu_adapter_name();
         let initial_serial_ports = get_system_serial_ports();
@@ -770,13 +772,15 @@ impl TelemetryEngine {
             net_metrics,
             per_iface_metrics,
             disk_io_rates: disk_io_rates.clone(),
+            pdh_os_cpu: pdh_os_cpu.clone(),
             gpu_metrics: gpu_metrics.clone(),
             gpu_name,
             serial_ports_cache,
             active_flight_recordings: Arc::new(RwLock::new(HashMap::new())),
         };
 
-        // Lightweight single-instance PDH sampler for system-wide Disk Read/Write B/s (non-wildcard _Total, ~0.01% CPU)
+        // Lightweight single-instance PDH sampler for system-wide Disk I/O & hardware-cycle OS CPU
+        // (non-wildcard _Total counters only, ~0.01% CPU)
         let engine_disk = engine.clone();
         tokio::spawn(async move {
             #[cfg(windows)]
@@ -784,17 +788,30 @@ impl TelemetryEngine {
                 let mut h_query: isize = 0;
                 let mut h_read: isize = 0;
                 let mut h_write: isize = 0;
+                let mut h_cpu_total: isize = 0;
+                let mut h_cpu_user: isize = 0;
+                let mut h_cpu_priv: isize = 0;
                 let mut query_valid = false;
+                let mut cpu_counters_valid = false;
 
                 unsafe {
                     if win32_ffi::PdhOpenQueryW(std::ptr::null(), 0, &mut h_query) == 0 {
                         let p_read: Vec<u16> = "\\PhysicalDisk(_Total)\\Disk Read Bytes/sec\0".encode_utf16().collect();
                         let p_write: Vec<u16> = "\\PhysicalDisk(_Total)\\Disk Write Bytes/sec\0".encode_utf16().collect();
-                        if win32_ffi::PdhAddEnglishCounterW(h_query, p_read.as_ptr(), 0, &mut h_read) == 0
-                            && win32_ffi::PdhAddEnglishCounterW(h_query, p_write.as_ptr(), 0, &mut h_write) == 0
-                        {
+                        let p_cpu_tot: Vec<u16> = "\\Processor Information(_Total)\\% Processor Time\0".encode_utf16().collect();
+                        let p_cpu_usr: Vec<u16> = "\\Processor Information(_Total)\\% User Time\0".encode_utf16().collect();
+                        let p_cpu_prv: Vec<u16> = "\\Processor Information(_Total)\\% Privileged Time\0".encode_utf16().collect();
+
+                        let disk_ok = win32_ffi::PdhAddEnglishCounterW(h_query, p_read.as_ptr(), 0, &mut h_read) == 0
+                            && win32_ffi::PdhAddEnglishCounterW(h_query, p_write.as_ptr(), 0, &mut h_write) == 0;
+                        let cpu_ok = win32_ffi::PdhAddEnglishCounterW(h_query, p_cpu_tot.as_ptr(), 0, &mut h_cpu_total) == 0
+                            && win32_ffi::PdhAddEnglishCounterW(h_query, p_cpu_usr.as_ptr(), 0, &mut h_cpu_user) == 0
+                            && win32_ffi::PdhAddEnglishCounterW(h_query, p_cpu_prv.as_ptr(), 0, &mut h_cpu_priv) == 0;
+
+                        if disk_ok || cpu_ok {
                             let _ = win32_ffi::PdhCollectQueryData(h_query);
                             query_valid = true;
+                            cpu_counters_valid = cpu_ok;
                         } else {
                             win32_ffi::PdhCloseQuery(h_query);
                         }
@@ -818,6 +835,21 @@ impl TelemetryEngine {
                             let r_bytes = if r_ok == 0 && vr.CStatus == 0 { vr.doubleValue.max(0.0) as u64 } else { 0 };
                             let w_bytes = if w_ok == 0 && vw.CStatus == 0 { vw.doubleValue.max(0.0) as u64 } else { 0 };
                             *disk_io_rates.write() = (r_bytes, w_bytes);
+
+                            if cpu_counters_valid {
+                                let mut vc_tot = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
+                                let mut vc_usr = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
+                                let mut vc_prv = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
+                                let t_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_total, 0x00000200, &mut ct, &mut vc_tot);
+                                let u_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_user, 0x00000200, &mut ct, &mut vc_usr);
+                                let p_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_priv, 0x00000200, &mut ct, &mut vc_prv);
+                                if t_ok == 0 && vc_tot.CStatus == 0 {
+                                    let tot = (vc_tot.doubleValue as f32).clamp(0.0, 100.0);
+                                    let usr = if u_ok == 0 && vc_usr.CStatus == 0 { (vc_usr.doubleValue as f32).clamp(0.0, tot) } else { tot * 0.6 };
+                                    let prv = if p_ok == 0 && vc_prv.CStatus == 0 { (vc_prv.doubleValue as f32).clamp(0.0, tot) } else { (tot - usr).max(0.0) };
+                                    *pdh_os_cpu.write() = Some((tot, usr, prv));
+                                }
+                            }
                         }
                     }
                 }
@@ -2100,7 +2132,7 @@ impl TelemetryEngine {
                     #[cfg(not(windows))]
                     let (_proc_count, thread_count, handle_count, commit_bytes) = (sys.processes().len() as u32, 1000, 50000, sys.used_memory());
 
-                    let (global_cpu_clamped, cpu_user, cpu_kernel) = cached_os_cpu;
+                    let (global_cpu_clamped, cpu_user, cpu_kernel) = (*self.pdh_os_cpu.read()).unwrap_or(cached_os_cpu);
                     let used_mem = sys.used_memory();
                     let (sys_disk_read, sys_disk_write) = *self.disk_io_rates.read();
 
