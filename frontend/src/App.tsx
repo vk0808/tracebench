@@ -115,15 +115,17 @@ export const App: React.FC = () => {
   // Synchronize backend monitoring target whenever active tab, target, or details change
   useEffect(() => {
     let pidsToMonitor = [selectedPid];
-    try {
-      const saved = localStorage.getItem('tb_compared_pids');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          pidsToMonitor = Array.from(new Set([...pidsToMonitor, ...parsed]));
+    if (activeTab === 'compare') {
+      try {
+        const saved = localStorage.getItem('tb_compared_pids');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            pidsToMonitor = Array.from(new Set([...pidsToMonitor, ...parsed]));
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
 
     if (activeTab === 'process_details' && detailsPid !== null) {
       pidsToMonitor = Array.from(new Set([...pidsToMonitor, detailsPid]));
@@ -230,7 +232,9 @@ export const App: React.FC = () => {
         };
         pendingSamples.push(enrichedSample);
         if (!flushTimer) {
-          flushTimer = setTimeout(flushBatch, 50);
+          // 250ms UI batching (4 Hz visual cadence) keeps Chart.js & React CPU minimal while preserving every 100ms sample
+          const delay = document.hidden ? 1000 : 250;
+          flushTimer = setTimeout(flushBatch, delay);
         }
       },
       (updatedProcesses) => {
@@ -388,70 +392,84 @@ export const App: React.FC = () => {
         </div>
 
         {/* Cohesive Segmented Tabs Navigation */}
-        <nav className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900/90 p-1 rounded-xl border border-slate-200 dark:border-slate-800/80 text-xs font-semibold">
+        <nav
+          role="tablist"
+          aria-label="Primary Navigation"
+          className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900/90 p-1 rounded-xl border border-slate-200 dark:border-slate-800/80 text-xs font-semibold overflow-x-auto max-w-full"
+        >
           <button
+            role="tab"
+            aria-selected={activeTab === 'telemetry'}
             onClick={() => setActiveTab('telemetry')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'telemetry'
                 ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Activity size={14} />
+            <Activity size={14} aria-hidden="true" />
             Live Telemetry
           </button>
 
           <button
+            role="tab"
+            aria-selected={activeTab === 'explorer' || activeTab === 'process_details'}
             onClick={() => setActiveTab('explorer')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'explorer' || activeTab === 'process_details'
                 ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Layers size={14} />
+            <Layers size={14} aria-hidden="true" />
             Process Explorer
-            <span className="text-[10px] bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-1.5 py-0.2 rounded font-mono">
+            <span className="text-[11px] bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-1.5 py-0.2 rounded font-mono tabular-nums">
               {processes.length}
             </span>
           </button>
 
           <button
+            role="tab"
+            aria-selected={activeTab === 'compare'}
             onClick={() => setActiveTab('compare')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'compare'
                 ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <GitCompare size={14} />
+            <GitCompare size={14} aria-hidden="true" />
             Comparative Studio
           </button>
 
           <button
+            role="tab"
+            aria-selected={activeTab === 'history'}
             onClick={() => setActiveTab('history')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'history'
                 ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <History size={14} />
+            <History size={14} aria-hidden="true" />
             Benchmark Traces
-            <span className="text-[10px] bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-1.5 py-0.2 rounded font-mono">
+            <span className="text-[11px] bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-1.5 py-0.2 rounded font-mono tabular-nums">
               {sessions.length}
             </span>
           </button>
 
           <button
+            role="tab"
+            aria-selected={activeTab === 'about'}
             onClick={() => setActiveTab('about')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer focus:outline-none focus:ring-0 select-none ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'about'
                 ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <ShieldCheck size={14} />
+            <ShieldCheck size={14} aria-hidden="true" />
             About
           </button>
         </nav>
@@ -469,10 +487,11 @@ export const App: React.FC = () => {
           {/* Theme Toggle Button */}
           <button
             onClick={toggleTheme}
+            aria-label={isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
             title={isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
           >
-            {isDark ? <Sun size={15} /> : <Moon size={15} />}
+            {isDark ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
           </button>
         </div>
       </header>
@@ -492,6 +511,7 @@ export const App: React.FC = () => {
             onStopRecording={handleStopRecord}
             onInspectProcess={handleOpenProcessDetails}
             isDarkTheme={isDark}
+            isActive={activeTab === 'telemetry'}
           />
         </div>
 

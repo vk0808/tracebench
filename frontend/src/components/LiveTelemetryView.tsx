@@ -44,6 +44,7 @@ interface LiveTelemetryViewProps {
   onStopRecording: () => void;
   onInspectProcess?: (pid: number) => void;
   isDarkTheme?: boolean;
+  isActive?: boolean;
 }
 
 export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
@@ -58,6 +59,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   onStopRecording,
   onInspectProcess,
   isDarkTheme = true,
+  isActive = true,
 }) => {
   // Persisted Window Preset State: '10s' | '30s' | '1m' | '5m' | 'all'
   const [windowPreset, setWindowPreset] = useState<'10s' | '30s' | '1m' | '5m' | 'all'>(() => {
@@ -92,12 +94,15 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   const [gpuFilter, setGpuFilter] = useState<string>('ALL');
 
   useEffect(() => {
+    if (!isActive) return;
     fetchHardwareInfo().then(setHardwareInfo).catch(() => {});
     const interval = setInterval(() => {
-      fetchHardwareInfo().then(setHardwareInfo).catch(() => {});
-    }, 3000);
+      if (!document.hidden) {
+        fetchHardwareInfo().then(setHardwareInfo).catch(() => {});
+      }
+    }, 4000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isActive]);
 
   const ethernetThroughput = useMemo(() => {
     if (!hardwareInfo?.network_interfaces) return { rx: 0, tx: 0 };
@@ -132,6 +137,17 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   // Target Selector Dropdown / Search Modal State
   const [showPicker, setShowPicker] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showPicker) setShowPicker(false);
+        else if (maximizedCard) setMaximizedCard(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showPicker, maximizedCard]);
 
   // Always keep live tail active when switching selected targets
   React.useEffect(() => {
@@ -455,10 +471,10 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5 rounded-xl">
             <Tv size={13} className="text-purple-500" />
             <span className="text-[10px] uppercase font-bold text-slate-400">GPU Engine:</span>
-            <span className="font-bold text-purple-600 dark:text-purple-400">
+            <span className="font-bold text-purple-600 dark:text-purple-400 tabular-nums">
               {hardwareInfo?.gpu_adapters && hardwareInfo.gpu_adapters.length > 0
                 ? `${hardwareInfo.gpu_adapters[0].name} (${activeSample ? formatCpu(activeSample.gpu_util_pct || 0) : '0.0%'} Util)`
-                : `Intel Iris Xe (${activeSample ? formatCpu(activeSample.gpu_util_pct || 0) : '0.0%'} Util)`}
+                : `System GPU (${activeSample ? formatCpu(activeSample.gpu_util_pct || 0) : '0.0%'} Util)`}
             </span>
           </div>
         </div>
@@ -499,10 +515,10 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             </div>
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl sm:text-3xl font-extrabold text-cyan-600 dark:text-cyan-400 font-mono tracking-tight">
+            <span className="text-2xl sm:text-3xl font-extrabold text-cyan-600 dark:text-cyan-400 font-mono tracking-tight tabular-nums">
               {activeSample ? formatCpu(activeSample.cpu_total_pct) : formatCpu(stats.currentCpu)}
             </span>
-            <span className="text-xs text-slate-400 font-mono">
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               Peak {formatCpu(stats.peakCpu)}
             </span>
           </div>

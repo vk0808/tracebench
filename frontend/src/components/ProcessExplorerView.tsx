@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { ProcessDumpResult, ProcessInfo } from '../types';
 import { AppIcon } from './AppIcon';
 import { captureProcessDump } from '../api';
 import { DumpInspectorModal } from './DumpInspectorModal';
-import { Search, Play, Info, RefreshCw, Eye, Layers, Camera } from 'lucide-react';
+import { Search, Play, Info, RefreshCw, Eye, Camera, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { formatBytes, formatCpu, formatCount } from '../utils/formatters';
 
 interface ProcessExplorerViewProps {
@@ -14,6 +14,8 @@ interface ProcessExplorerViewProps {
   onRefresh?: () => void;
 }
 
+type SortKey = 'state' | 'name' | 'cpu' | 'mem' | 'threads';
+
 const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
   processes,
   onSelectProcessForInspect,
@@ -23,22 +25,79 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'foreground' | 'high_cpu' | 'high_mem'>('all');
+  const [sortKey, setSortKey] = useState<SortKey>('cpu');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [showAllRows, setShowAllRows] = useState(false);
   const [activeDumpResult, setActiveDumpResult] = useState<ProcessDumpResult | null>(null);
   const [dumpingPid, setDumpingPid] = useState<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const filtered = processes.filter((p) => {
-    const matchesSearch =
-      p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.pid.toString().includes(searchTerm) ||
-      p.executable_path.toLowerCase().includes(searchTerm.toLowerCase());
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        if (searchInputRef.current && searchInputRef.current.offsetParent !== null) {
+          e.preventDefault();
+          searchInputRef.current.focus();
+          searchInputRef.current.select();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
-    if (!matchesSearch) return false;
+  const handleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortKey(key);
+      setSortDir(key === 'name' ? 'asc' : 'desc');
+    }
+  };
 
-    if (filterType === 'foreground') return p.is_foreground;
-    if (filterType === 'high_cpu') return p.cpu_usage > 1.0;
-    if (filterType === 'high_mem') return p.memory_rss > 100 * 1024 * 1024;
-    return true;
-  });
+  const filtered = useMemo(() => {
+    const q = searchTerm.toLowerCase();
+    const list = processes.filter((p) => {
+      const matchesSearch =
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.pid.toString().includes(q) ||
+        p.executable_path.toLowerCase().includes(q);
+
+      if (!matchesSearch) return false;
+
+      if (filterType === 'foreground') return p.is_foreground;
+      if (filterType === 'high_cpu') return p.cpu_usage > 1.0;
+      if (filterType === 'high_mem') return p.memory_rss > 100 * 1024 * 1024;
+      return true;
+    });
+
+    const mult = sortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      switch (sortKey) {
+        case 'state':
+          return (Number(a.is_foreground) - Number(b.is_foreground)) * mult;
+        case 'name':
+          return a.name.localeCompare(b.name) * mult;
+        case 'mem':
+          return (a.memory_rss - b.memory_rss) * mult;
+        case 'threads':
+          return (a.thread_count - b.thread_count) * mult;
+        case 'cpu':
+        default:
+          return (a.cpu_usage - b.cpu_usage) * mult;
+      }
+    });
+  }, [processes, searchTerm, filterType, sortKey, sortDir]);
+
+  const displayedRows = showAllRows ? filtered : filtered.slice(0, 100);
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortKey !== key) return <ArrowUpDown size={11} className="opacity-40" aria-hidden="true" />;
+    return sortDir === 'asc'
+      ? <ArrowUp size={11} className="text-blue-500" aria-hidden="true" />
+      : <ArrowDown size={11} className="text-blue-500" aria-hidden="true" />;
+  };
 
   return (
     <div className="space-y-4 w-full">
@@ -46,13 +105,15 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
       <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row gap-4 items-center justify-between">
         {/* Search Input */}
         <div className="relative w-full md:w-96">
-          <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
+          <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} aria-hidden="true" />
           <input
+            ref={searchInputRef}
             type="text"
+            aria-label="Search processes by Name, PID, or Executable path"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search processes by Name, PID, or Executable path... (Ctrl+F)"
-            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-xl pl-10 pr-4 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono transition"
+            placeholder="Search processes by Name, PID, or Path... (Ctrl+F)"
+            className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-xl pl-10 pr-4 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 font-mono transition"
           />
         </div>
 
@@ -118,26 +179,45 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
         <div className="overflow-x-auto w-full">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 text-[10px] font-bold text-slate-500 uppercase tracking-wider font-mono">
-                <th className="py-3 px-4">State</th>
-                <th className="py-3 px-4">Application &amp; PID</th>
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider font-mono">
+                <th className="py-3 px-4">
+                  <button onClick={() => handleSort('state')} className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    State {renderSortIcon('state')}
+                  </button>
+                </th>
+                <th className="py-3 px-4">
+                  <button onClick={() => handleSort('name')} className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    Application &amp; PID {renderSortIcon('name')}
+                  </button>
+                </th>
                 <th className="py-3 px-4">Executable Path</th>
-                <th className="py-3 px-4">CPU Utilization</th>
-                <th className="py-3 px-4">Memory RSS</th>
-                <th className="py-3 px-4">Threads / Tree</th>
+                <th className="py-3 px-4">
+                  <button onClick={() => handleSort('cpu')} className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    CPU Utilization {renderSortIcon('cpu')}
+                  </button>
+                </th>
+                <th className="py-3 px-4">
+                  <button onClick={() => handleSort('mem')} className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    Memory RSS {renderSortIcon('mem')}
+                  </button>
+                </th>
+                <th className="py-3 px-4">
+                  <button onClick={() => handleSort('threads')} className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    Threads / Tree {renderSortIcon('threads')}
+                  </button>
+                </th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs">
-              {filtered.length === 0 ? (
+              {displayedRows.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-slate-400">
                     No active processes matching the criteria
                   </td>
                 </tr>
               ) : (
-                filtered.slice(0, 100).map((proc) => {
-                  const memMb = (proc.memory_rss / (1024 * 1024)).toFixed(1);
+                displayedRows.map((proc) => {
                   return (
                     <tr
                       key={proc.pid}
@@ -229,17 +309,19 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             onClick={() => onLiveStreamProcess(proc.pid)}
-                            className="p-1.5 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
+                            aria-label={`Stream ${proc.name} (PID ${proc.pid}) live in Telemetry View`}
+                            className="p-1.5 text-slate-500 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
                             title="Stream Live in Telemetry View"
                           >
-                            <Eye size={14} />
+                            <Eye size={14} aria-hidden="true" />
                           </button>
                           <button
                             onClick={() => onSelectProcessForInspect(proc.pid)}
-                            className="p-1.5 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
+                            aria-label={`Inspect ${proc.name} (PID ${proc.pid})`}
+                            className="p-1.5 text-slate-500 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
                             title="Open Dedicated Process Inspector Page"
                           >
-                            <Info size={14} />
+                            <Info size={14} aria-hidden="true" />
                           </button>
                           <button
                             onClick={async () => {
@@ -254,17 +336,18 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                               }
                             }}
                             disabled={dumpingPid === proc.pid}
-                            className="p-1.5 text-slate-500 hover:text-purple-600 dark:hover:text-purple-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
+                            aria-label={`Capture minidump for ${proc.name} (PID ${proc.pid})`}
+                            className="p-1.5 text-slate-500 dark:text-slate-300 hover:text-purple-600 dark:hover:text-purple-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
                             title="Capture Diagnostic Minidump (.dmp) for Engineering Debugging"
                           >
-                            <Camera size={14} className={dumpingPid === proc.pid ? 'animate-spin text-purple-600' : ''} />
+                            <Camera size={14} aria-hidden="true" className={dumpingPid === proc.pid ? 'animate-spin text-purple-600' : ''} />
                           </button>
                           <button
                             onClick={() => onRequestRecordProcess(proc)}
                             className="flex items-center gap-1 px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition shadow-xs cursor-pointer active:scale-95"
                             title="Configure & Record Benchmark"
                           >
-                            <Play size={11} fill="currentColor" />
+                            <Play size={11} fill="currentColor" aria-hidden="true" />
                             Record Benchmark
                           </button>
                         </div>
@@ -276,6 +359,20 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
             </tbody>
           </table>
         </div>
+        {filtered.length > 100 && (
+          <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+            <span>
+              Showing <strong className="font-mono">{displayedRows.length}</strong> of{' '}
+              <strong className="font-mono">{filtered.length}</strong> matching processes
+            </span>
+            <button
+              onClick={() => setShowAllRows((prev) => !prev)}
+              className="px-3 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 font-semibold transition cursor-pointer"
+            >
+              {showAllRows ? 'Show Top 100' : `Show All (${filtered.length})`}
+            </button>
+          </div>
+        )}
       </div>
 
       {activeDumpResult && (

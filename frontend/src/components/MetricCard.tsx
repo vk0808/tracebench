@@ -109,8 +109,9 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
   // High contrast grid and typography
   const gridColor = isDarkTheme ? 'rgba(148, 163, 184, 0.12)' : 'rgba(100, 116, 139, 0.18)';
   const tickColor = isDarkTheme ? '#94a3b8' : '#475569';
+  const zoomOffset = labels.length - displayedLabels.length;
 
-  const options: ChartOptions<'line'> = {
+  const options: ChartOptions<'line'> = useMemo(() => ({
     responsive: true,
     maintainAspectRatio: false,
     animation: false,
@@ -120,7 +121,7 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
     },
     onHover: (_event, elements) => {
       if (elements && elements.length > 0) {
-        onHoverTimeIndex?.(elements[0].index);
+        onHoverTimeIndex?.(zoomOffset + elements[0].index);
       } else {
         onHoverTimeIndex?.(null);
       }
@@ -228,7 +229,7 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
         },
       },
     },
-  };
+  }), [datasets.length, gridColor, tickColor, isDarkTheme, unit, zoomOffset, onHoverTimeIndex]);
 
   return (
     <div
@@ -271,34 +272,38 @@ const MetricCardComponent: React.FC<MetricCardProps> = ({
           )}
           <button
             onClick={handleZoomIn}
+            aria-label={`Zoom in ${title}`}
             title="Zoom In (Expand Resolution)"
-            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition cursor-pointer"
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition cursor-pointer"
           >
-            <ZoomIn size={14} />
+            <ZoomIn size={14} aria-hidden="true" />
           </button>
           <button
             onClick={handleZoomOut}
             disabled={zoomFactor <= 1.0}
+            aria-label={`Zoom out ${title}`}
             title="Zoom Out"
-            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition disabled:opacity-30 cursor-pointer"
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition disabled:opacity-30 cursor-pointer"
           >
-            <ZoomOut size={14} />
+            <ZoomOut size={14} aria-hidden="true" />
           </button>
           <button
             onClick={handleResetZoom}
             disabled={zoomFactor <= 1.0}
+            aria-label={`Reset zoom for ${title}`}
             title="Reset Zoom (1.0x)"
-            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition disabled:opacity-30 cursor-pointer"
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition disabled:opacity-30 cursor-pointer"
           >
-            <RotateCcw size={14} />
+            <RotateCcw size={14} aria-hidden="true" />
           </button>
           {onToggleMaximize && (
             <button
               onClick={onToggleMaximize}
+              aria-label={isMaximized ? `Restore ${title}` : `Maximize ${title}`}
               title={isMaximized ? 'Restore View' : 'Maximize Card'}
-              className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition ml-0.5 border-l border-slate-200 dark:border-slate-800 pl-1.5 cursor-pointer"
+              className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800 rounded-lg transition ml-0.5 border-l border-slate-200 dark:border-slate-800 pl-1.5 cursor-pointer"
             >
-              {isMaximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              {isMaximized ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
             </button>
           )}
         </div>

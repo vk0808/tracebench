@@ -329,6 +329,8 @@ pub struct TelemetryEngine {
     pub networks: Arc<RwLock<Networks>>,
     pub net_metrics: Arc<RwLock<(Instant, NetworkTotals, LiveNetRates)>>,
     pub gpu_metrics: Arc<RwLock<(f32, u64)>>,
+    pub gpu_name: String,
+    pub serial_ports_cache: Arc<RwLock<(Instant, Vec<String>)>>,
     pub active_flight_recordings: Arc<RwLock<HashMap<u32, (Instant, String, Vec<TelemetrySample>)>>>,
 }
 
@@ -536,6 +538,45 @@ pub fn get_system_serial_ports() -> Vec<String> {
     }
 }
 
+/// Detects the primary GPU adapter name once at startup via Windows Registry (zero runtime overhead)
+pub fn detect_gpu_adapter_name() -> String {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        unsafe {
+            let subkey: Vec<u16> = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000\0"
+                .encode_utf16()
+                .collect();
+            let mut h_key: isize = 0;
+            if win32_ffi::RegOpenKeyExW(0x80000002u32 as isize, subkey.as_ptr(), 0, 0x20019, &mut h_key) == 0 {
+                let val_name: Vec<u16> = "DriverDesc\0".encode_utf16().collect();
+                let mut data = [0u8; 512];
+                let mut data_len: u32 = 512;
+                let mut val_type: u32 = 0;
+                let res = win32_ffi::RegQueryValueExW(
+                    h_key,
+                    val_name.as_ptr(),
+                    std::ptr::null_mut(),
+                    &mut val_type,
+                    data.as_mut_ptr(),
+                    &mut data_len,
+                );
+                win32_ffi::RegCloseKey(h_key);
+                if res == 0 && data_len >= 2 {
+                    let u16_slice = std::slice::from_raw_parts(data.as_ptr() as *const u16, (data_len / 2) as usize);
+                    let clean_len = u16_slice.iter().position(|&c| c == 0).unwrap_or(u16_slice.len());
+                    let desc = OsString::from_wide(&u16_slice[..clean_len]).to_string_lossy().trim().to_string();
+                    if !desc.is_empty() {
+                        return desc;
+                    }
+                }
+            }
+        }
+    }
+    "System GPU Adapter".to_string()
+}
+
 pub fn classify_interface(name: &str) -> &'static str {
     let lower = name.to_lowercase();
     if lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("wlan") || lower.contains("wireless") || lower.contains("802.11") {
@@ -667,6 +708,9 @@ impl TelemetryEngine {
         }
         let net_metrics = Arc::new(RwLock::new((Instant::now(), init_totals, LiveNetRates::default())));
         let gpu_metrics = Arc::new(RwLock::new((0.0f32, 2147479552u64))); // Default to active system GPU
+        let gpu_name = detect_gpu_adapter_name();
+        let initial_serial_ports = get_system_serial_ports();
+        let serial_ports_cache = Arc::new(RwLock::new((Instant::now(), initial_serial_ports)));
 
         let engine = TelemetryEngine {
             sys: Arc::new(RwLock::new(sys)),
@@ -682,10 +726,13 @@ impl TelemetryEngine {
             networks: Arc::new(RwLock::new(networks)),
             net_metrics,
             gpu_metrics: gpu_metrics.clone(),
+            gpu_name,
+            serial_ports_cache,
             active_flight_recordings: Arc::new(RwLock::new(HashMap::new())),
         };
 
-        // Background GPU sampler (ticks every 1s, keeping CPU overhead < 0.05%)
+        // Background GPU sampler (adaptive 2.5s cadence, 0% CPU when no client is watching or recording)
+        let engine_gpu = engine.clone();
         tokio::spawn(async move {
             #[cfg(windows)]
             {
@@ -706,7 +753,12 @@ impl TelemetryEngine {
                 }
 
                 loop {
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
+                    tokio::time::sleep(Duration::from_millis(2500)).await;
+                    let is_active = engine_gpu.sample_broadcaster.receiver_count() > 0
+                        || engine_gpu.active_session.read().is_some();
+                    if !is_active {
+                        continue;
+                    }
                     if query_valid {
                         unsafe {
                             if win32_ffi::PdhCollectQueryData(h_query) == 0 {
@@ -727,7 +779,7 @@ impl TelemetryEngine {
             }
             #[cfg(not(windows))]
             loop {
-                tokio::time::sleep(Duration::from_millis(1000)).await;
+                tokio::time::sleep(Duration::from_millis(2500)).await;
             }
         });
 
@@ -767,7 +819,19 @@ impl TelemetryEngine {
     }
 
     pub fn get_hardware_system_info(&self) -> HardwareSystemInfo {
-        let serial_ports = get_system_serial_ports();
+        let serial_ports = {
+            let now = Instant::now();
+            let cached = self.serial_ports_cache.read();
+            if now.duration_since(cached.0).as_secs() < 10 {
+                cached.1.clone()
+            } else {
+                drop(cached);
+                let fresh = get_system_serial_ports();
+                let mut write_guard = self.serial_ports_cache.write();
+                *write_guard = (now, fresh.clone());
+                fresh
+            }
+        };
         let mut network_interfaces = Vec::new();
 
         {
@@ -799,7 +863,7 @@ impl TelemetryEngine {
         let gpu_adapters = vec![
             GpuAdapterInfo {
                 id: "gpu_0".to_string(),
-                name: "Intel(R) Iris(R) Xe Graphics".to_string(),
+                name: self.gpu_name.clone(),
                 util_pct: gpu.0,
                 dedicated_mem_bytes: gpu.1,
             }
@@ -1204,6 +1268,7 @@ impl TelemetryEngine {
         lock.insert(pid);
     }
 
+    #[allow(dead_code)]
     pub fn remove_monitored_pid(&self, pid: u32) {
         let mut lock = self.live_monitored_pids.write();
         lock.remove(&pid);
@@ -1336,6 +1401,9 @@ impl TelemetryEngine {
         {
             let cache = self.icon_cache.read();
             if let Some(bytes) = cache.get(&exe_path) {
+                if bytes.is_empty() {
+                    return None;
+                }
                 return Some(bytes.clone());
             }
         }
@@ -1345,9 +1413,14 @@ impl TelemetryEngine {
         #[cfg(not(windows))]
         let icon_bytes: Option<Vec<u8>> = None;
 
-        if let Some(ref bytes) = icon_bytes {
+        {
             let mut cache = self.icon_cache.write();
-            cache.insert(exe_path, bytes.clone());
+            if let Some(ref bytes) = icon_bytes {
+                cache.insert(exe_path, bytes.clone());
+            } else {
+                // Negative cache to prevent repeated failing extractions under heavy load
+                cache.insert(exe_path, Vec::new());
+            }
         }
 
         icon_bytes
@@ -1464,7 +1537,7 @@ impl TelemetryEngine {
                 storage_summary.insert("Hardware Serial/COM Ports".to_string(), ports.join(", "));
             }
             let gpu = self.gpu_metrics.read();
-            storage_summary.insert("System GPU Engine".to_string(), format!("Intel(R) Iris(R) Xe Graphics ({:.1}% Util, {:.1} GB Dedicated VRAM)", gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
+            storage_summary.insert("System GPU Engine".to_string(), format!("{} ({:.1}% Util, {:.1} GB Dedicated VRAM)", self.gpu_name, gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
 
             #[cfg(windows)]
             let (_proc_count, thread_count, handle_count, _commit) = get_os_performance_info()
@@ -1723,6 +1796,8 @@ impl TelemetryEngine {
         let mut cached_tree_threads: HashMap<u32, u32> = HashMap::new();
         let mut cached_tree_commit: HashMap<u32, u64> = HashMap::new();
         let mut cached_global_threads: u32 = 0;
+        let mut cached_global_handles: u32 = 50000;
+        let mut cached_fg_pid: Option<u32> = None;
 
         loop {
             interval.tick().await;
@@ -1757,8 +1832,10 @@ impl TelemetryEngine {
                 continue;
             }
 
-            // Update process tree, thread counts & handle counts only every 20 ticks (2 seconds) to keep overhead < 0.1%
-            let should_refresh_tree = tick_counter % 20 == 1;
+            let has_process_targets = target_pids.iter().any(|&p| p > 0);
+
+            // Update process tree, thread counts & handle counts only every 30 ticks (3 seconds) to keep overhead < 0.1%
+            let should_refresh_tree = has_process_targets && (tick_counter % 30 == 1 || target_pids.iter().any(|&p| p > 0 && !cached_tree_pids.contains_key(&p)));
             if should_refresh_tree {
                 let sys = self.sys.read();
                 for &target_pid in &target_pids {
@@ -1781,8 +1858,8 @@ impl TelemetryEngine {
                 }
             }
 
-            // Update process commit memory charge every 5 ticks (500ms)
-            if tick_counter % 5 == 1 {
+            // Update process commit memory charge every 10 ticks (1s)
+            if has_process_targets && tick_counter % 10 == 1 {
                 for &target_pid in &target_pids {
                     if target_pid > 0 {
                         #[cfg(windows)]
@@ -1796,14 +1873,16 @@ impl TelemetryEngine {
 
             // Collect active PIDs to refresh in this 100ms cycle
             let mut all_pids_to_refresh: Vec<Pid> = Vec::new();
-            for &target_pid in &target_pids {
-                if target_pid > 0 {
-                    if let Some(tree) = cached_tree_pids.get(&target_pid) {
-                        for &p in tree {
-                            all_pids_to_refresh.push(Pid::from_u32(p));
+            if has_process_targets {
+                for &target_pid in &target_pids {
+                    if target_pid > 0 {
+                        if let Some(tree) = cached_tree_pids.get(&target_pid) {
+                            for &p in tree {
+                                all_pids_to_refresh.push(Pid::from_u32(p));
+                            }
+                        } else {
+                            all_pids_to_refresh.push(Pid::from_u32(target_pid));
                         }
-                    } else {
-                        all_pids_to_refresh.push(Pid::from_u32(target_pid));
                     }
                 }
             }
@@ -1812,7 +1891,7 @@ impl TelemetryEngine {
             {
                 let mut sys = self.sys.write();
                 sys.refresh_cpu_specifics(CpuRefreshKind::new().with_cpu_usage());
-                let should_refresh_mem = tick_counter % 5 == 1;
+                let should_refresh_mem = tick_counter % 10 == 1;
                 if should_refresh_mem {
                     sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
                 }
@@ -1838,11 +1917,14 @@ impl TelemetryEngine {
             let num_cpus = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(1) as f32;
-            let fg_pid = self.get_foreground_pid();
+            if tick_counter % 5 == 1 {
+                cached_fg_pid = self.get_foreground_pid();
+            }
+            let fg_pid = cached_fg_pid;
 
-            // Sample live network throughput across Ethernet / Wi-Fi adapters every 5 ticks (500ms)
+            // Sample live network throughput across Ethernet / Wi-Fi adapters every 10 ticks (1s)
             let net_rates = {
-                let should_refresh_net = tick_counter % 5 == 1;
+                let should_refresh_net = tick_counter % 10 == 1;
                 if should_refresh_net {
                     let mut net_guard = self.networks.write();
                     net_guard.refresh();
@@ -1903,9 +1985,10 @@ impl TelemetryEngine {
                     let (_proc_count, thread_count, handle_count, commit_bytes) = if tick_counter % 10 == 1 || cached_global_threads == 0 {
                         let (p, t, h, c) = get_os_performance_info().unwrap_or((sys.processes().len() as u32, 1000, 50000, sys.used_memory()));
                         cached_global_threads = t;
+                        cached_global_handles = h;
                         (p, t, h, c)
                     } else {
-                        (sys.processes().len() as u32, cached_global_threads, 50000, sys.used_memory())
+                        (sys.processes().len() as u32, cached_global_threads, cached_global_handles, sys.used_memory())
                     };
                     #[cfg(not(windows))]
                     let (_proc_count, thread_count, handle_count, commit_bytes) = (sys.processes().len() as u32, 1000, 50000, sys.used_memory());
@@ -2052,7 +2135,7 @@ impl TelemetryEngine {
     }
 
     pub async fn run_process_refresh_loop(&self) {
-        let mut interval = tokio::time::interval(Duration::from_millis(10000));
+        let mut interval = tokio::time::interval(Duration::from_millis(15000));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut tick: u64 = 0;
         loop {
@@ -2219,9 +2302,10 @@ fn extract_icon_bmp(exe_path: &str) -> Option<Vec<u8>> {
 
     unsafe {
         let mut hicon: isize = 0;
-        let count = win32_ffi::ExtractIconExW(wide_path.as_ptr(), 0, &mut hicon, std::ptr::null_mut(), 1);
+        // Prioritize small icon (16x16 / 32x32) for lightweight memory footprint (< 16 KB)
+        let count = win32_ffi::ExtractIconExW(wide_path.as_ptr(), 0, std::ptr::null_mut(), &mut hicon, 1);
         if count == 0 || hicon == 0 {
-            let count2 = win32_ffi::ExtractIconExW(wide_path.as_ptr(), 0, std::ptr::null_mut(), &mut hicon, 1);
+            let count2 = win32_ffi::ExtractIconExW(wide_path.as_ptr(), 0, &mut hicon, std::ptr::null_mut(), 1);
             if count2 == 0 || hicon == 0 {
                 return None;
             }
@@ -2265,7 +2349,9 @@ fn extract_icon_bmp(exe_path: &str) -> Option<Vec<u8>> {
 
         let width = bmp.bmWidth;
         let height = bmp.bmHeight;
-        if width <= 0 || height <= 0 {
+        // Strictly bound icon dimensions to 64x64 max to guarantee memory allocation never exceeds 16 KB
+        // and prevent OOM aborts under extreme system memory pressure (e.g. 97%+ RAM usage).
+        if width <= 0 || height <= 0 || width > 64 || height > 64 {
             if icon_info.hbmColor != 0 { win32_ffi::DeleteObject(icon_info.hbmColor); }
             if icon_info.hbmMask != 0 { win32_ffi::DeleteObject(icon_info.hbmMask); }
             win32_ffi::DestroyIcon(hicon);
@@ -2273,6 +2359,13 @@ fn extract_icon_bmp(exe_path: &str) -> Option<Vec<u8>> {
         }
 
         let hdc = win32_ffi::CreateCompatibleDC(0);
+        if hdc == 0 {
+            if icon_info.hbmColor != 0 { win32_ffi::DeleteObject(icon_info.hbmColor); }
+            if icon_info.hbmMask != 0 { win32_ffi::DeleteObject(icon_info.hbmMask); }
+            win32_ffi::DestroyIcon(hicon);
+            return None;
+        }
+
         let mut bmi = win32_ffi::BITMAPINFO {
             bmiHeader: win32_ffi::BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<win32_ffi::BITMAPINFOHEADER>() as u32,
@@ -2290,7 +2383,17 @@ fn extract_icon_bmp(exe_path: &str) -> Option<Vec<u8>> {
             bmiColors: [0; 1],
         };
 
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let pixel_bytes = (width * height * 4) as usize;
+        let mut pixels = Vec::new();
+        if pixels.try_reserve_exact(pixel_bytes).is_err() {
+            win32_ffi::DeleteDC(hdc);
+            if icon_info.hbmColor != 0 { win32_ffi::DeleteObject(icon_info.hbmColor); }
+            if icon_info.hbmMask != 0 { win32_ffi::DeleteObject(icon_info.hbmMask); }
+            win32_ffi::DestroyIcon(hicon);
+            return None;
+        }
+        pixels.resize(pixel_bytes, 0);
+
         let lines = win32_ffi::GetDIBits(
             hdc,
             hbm,
@@ -2331,7 +2434,10 @@ fn extract_icon_bmp(exe_path: &str) -> Option<Vec<u8>> {
         let pixel_data_size = (width * height * 4) as u32;
         let total_file_size = file_header_size + info_header_size + pixel_data_size;
 
-        let mut out = Vec::with_capacity(total_file_size as usize);
+        let mut out = Vec::new();
+        if out.try_reserve_exact(total_file_size as usize).is_err() {
+            return None;
+        }
         out.extend_from_slice(&0x4D42u16.to_le_bytes()); // 'BM'
         out.extend_from_slice(&total_file_size.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());

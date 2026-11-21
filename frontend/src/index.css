@@ -30,13 +30,15 @@ html.light body {
   color: #0f172a;
 }
 
-/* Global Reset: Eliminate white outline and border flash on tables, rows, tabs, and buttons */
-:focus, :focus-visible {
-  outline: none !important;
+/* Eliminate white border flash on mouse clicks & tables while preserving accessible keyboard focus rings */
+:focus:not(:focus-visible) {
+  outline: none;
 }
 
-button:focus, button:focus-visible, a:focus, a:focus-visible, input:focus, select:focus {
-  outline: none !important;
+:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 
 table, tr, td, th {
