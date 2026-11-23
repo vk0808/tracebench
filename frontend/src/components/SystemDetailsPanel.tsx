@@ -126,11 +126,11 @@ export const SystemDetailsPanel: React.FC<SystemDetailsPanelProps> = ({ isActive
           <div className="space-y-3">
             <div className="flex items-baseline justify-between gap-3 flex-wrap">
               <div className="text-sm font-bold text-slate-900 dark:text-slate-100">{cpu.name || 'Processor'}</div>
-              <div className="text-[11px] font-mono text-slate-500">Utilization = Processor Utility (Performance tab). Busy time = Processes tab total.</div>
+              <div className="text-[11px] font-mono text-slate-500">Utilization = busy time, as in Task Manager. Utility is the frequency-scaled figure.</div>
             </div>
             <Section>
               <Stat large label="Utilization" value={`${cpu.utilization_pct.toFixed(0)}%`} />
-              <Stat large label="Busy time" value={`${cpu.busy_time_pct.toFixed(0)}%`} />
+              <Stat large label="Utility (freq-scaled)" value={`${cpu.utility_pct.toFixed(0)}%`} />
               <Stat large label="Speed" value={formatGhz(cpu.speed_mhz)} />
               <Stat large label="Processes" value={cpu.processes.toLocaleString()} />
               <Stat large label="Threads" value={cpu.threads.toLocaleString()} />

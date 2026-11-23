@@ -189,7 +189,7 @@ export interface HardwareSystemInfo {
 export interface CpuDetails {
   name: string;
   utilization_pct: number;
-  busy_time_pct: number;
+  utility_pct: number;
   speed_mhz: number;
   base_speed_mhz: number;
   sockets: number;

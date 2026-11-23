@@ -936,7 +936,6 @@ impl TelemetryEngine {
                 let mut h_cpu_priv: isize = 0;
                 let mut query_valid = false;
                 let mut cpu_counters_valid = false;
-                let mut cpu_user_is_derived = false;
 
                 unsafe {
                     if win32_ffi::PdhOpenQueryW(std::ptr::null(), 0, &mut h_query) == 0 {
@@ -946,22 +945,14 @@ impl TelemetryEngine {
                         let disk_ok = win32_ffi::PdhAddEnglishCounterW(h_query, p_read.as_ptr(), 0, &mut h_read) == 0
                             && win32_ffi::PdhAddEnglishCounterW(h_query, p_write.as_ptr(), 0, &mut h_write) == 0;
 
-                        // Task Manager reports frequency-scaled "% Processor Utility"; plain "% Processor Time"
-                        // reads ~100% whenever cores are busy even when throttled. Fall back to Time counters.
-                        let util_total = wide("\\Processor Information(_Total)\\% Processor Utility");
-                        let util_priv = wide("\\Processor Information(_Total)\\% Privileged Utility");
-                        let mut cpu_ok = win32_ffi::PdhAddEnglishCounterW(h_query, util_total.as_ptr(), 0, &mut h_cpu_total) == 0
-                            && win32_ffi::PdhAddEnglishCounterW(h_query, util_priv.as_ptr(), 0, &mut h_cpu_priv) == 0;
-                        if cpu_ok {
-                            cpu_user_is_derived = true;
-                        } else {
-                            let time_total = wide("\\Processor Information(_Total)\\% Processor Time");
-                            let time_user = wide("\\Processor Information(_Total)\\% User Time");
-                            let time_priv = wide("\\Processor Information(_Total)\\% Privileged Time");
-                            cpu_ok = win32_ffi::PdhAddEnglishCounterW(h_query, time_total.as_ptr(), 0, &mut h_cpu_total) == 0
-                                && win32_ffi::PdhAddEnglishCounterW(h_query, time_user.as_ptr(), 0, &mut h_cpu_user) == 0
-                                && win32_ffi::PdhAddEnglishCounterW(h_query, time_priv.as_ptr(), 0, &mut h_cpu_priv) == 0;
-                        }
+                        // Task Manager's CPU Utilization (Performance and Processes tabs) is time-based, not the
+                        // frequency-scaled % Processor Utility; that figure is exposed separately in system details.
+                        let time_total = wide("\\Processor Information(_Total)\\% Processor Time");
+                        let time_user = wide("\\Processor Information(_Total)\\% User Time");
+                        let time_priv = wide("\\Processor Information(_Total)\\% Privileged Time");
+                        let cpu_ok = win32_ffi::PdhAddEnglishCounterW(h_query, time_total.as_ptr(), 0, &mut h_cpu_total) == 0
+                            && win32_ffi::PdhAddEnglishCounterW(h_query, time_user.as_ptr(), 0, &mut h_cpu_user) == 0
+                            && win32_ffi::PdhAddEnglishCounterW(h_query, time_priv.as_ptr(), 0, &mut h_cpu_priv) == 0;
 
                         if disk_ok || cpu_ok {
                             let _ = win32_ffi::PdhCollectQueryData(h_query);
@@ -996,18 +987,12 @@ impl TelemetryEngine {
                                 let mut vc_usr = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
                                 let mut vc_prv = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
                                 let t_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_total, 0x00000200, &mut ct, &mut vc_tot);
-                                let u_ok = if cpu_user_is_derived { 0 } else { win32_ffi::PdhGetFormattedCounterValue(h_cpu_user, 0x00000200, &mut ct, &mut vc_usr) };
+                                let u_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_user, 0x00000200, &mut ct, &mut vc_usr);
                                 let p_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_priv, 0x00000200, &mut ct, &mut vc_prv);
                                 if t_ok == 0 && vc_tot.CStatus == 0 {
                                     let tot = (vc_tot.doubleValue as f32).clamp(0.0, 100.0);
-                                    let prv_raw = if p_ok == 0 && vc_prv.CStatus == 0 { Some((vc_prv.doubleValue as f32).clamp(0.0, tot)) } else { None };
-                                    let (usr, prv) = if cpu_user_is_derived {
-                                        let prv = prv_raw.unwrap_or(tot * 0.4);
-                                        ((tot - prv).max(0.0), prv)
-                                    } else {
-                                        let usr = if u_ok == 0 && vc_usr.CStatus == 0 { (vc_usr.doubleValue as f32).clamp(0.0, tot) } else { tot * 0.6 };
-                                        (usr, prv_raw.unwrap_or((tot - usr).max(0.0)))
-                                    };
+                                    let usr = if u_ok == 0 && vc_usr.CStatus == 0 { (vc_usr.doubleValue as f32).clamp(0.0, tot) } else { tot * 0.6 };
+                                    let prv = if p_ok == 0 && vc_prv.CStatus == 0 { (vc_prv.doubleValue as f32).clamp(0.0, tot) } else { (tot - usr).max(0.0) };
                                     *pdh_os_cpu.write() = Some((tot, usr, prv));
                                 }
                             }

@@ -49,7 +49,7 @@ Write-Host "`nCollecting ${DurationSeconds}s sustained samples (TraceBench vs Wi
 
 for ($i = 1; $i -le $DurationSeconds; $i++) {
     # Windows Task Manager equivalent OS % Processor Time + OS RAM
-    $winCpu = [math]::Min(100.0, (Get-Counter '\Processor Information(_Total)\% Processor Utility').CounterSamples[0].CookedValue)
+    $winCpu = [math]::Min(100.0, (Get-Counter '\Processor Information(_Total)\% Processor Time').CounterSamples[0].CookedValue)
     $winOsCpuSamples += [double]$winCpu
 
     $tbProc.Refresh()
@@ -143,7 +143,7 @@ Write-Host "`n[Parity & Sustained Overhead Assertions]" -ForegroundColor Yellow
 Assert-Test "Sustained ${DurationSeconds}-sample TraceBench backend CPU < 0.5%" ($sustainedBackendCpuPct -lt 0.5) ("Sustained avg over $([math]::Round($sw.Elapsed.TotalSeconds,1))s: $([math]::Round($sustainedBackendCpuPct, 3))% (Limit: 0.5%)")
 Assert-Test "Repeat process stack inspection (cached SHA-256) costs < 100 ms CPU per call" ($avgRepeatCpuMs -lt 100.0) ("Average CPU per repeat call: $([math]::Round($avgRepeatCpuMs, 1)) ms over $repeatCalls calls (Limit: 100 ms)")
 Assert-Test "Parity samples were collected from both sides" $haveSamples ("win cpu=$($winOsCpuSamples.Count) tb cpu=$($tbOsCpuSamples.Count) win mem=$($winMemSamples.Count) tb mem=$($tbMemSamples.Count)")
-Assert-Test "OS Total CPU matches Windows Task Manager Processor Utility (delta <= 10%)" ($osCpuDelta -le 10.0) ("WinOS Avg=$([math]::Round($avgWinOs,1))% vs TraceBench Avg=$([math]::Round($avgTbOs,1))% (Delta=$([math]::Round($osCpuDelta,1))%)")
+Assert-Test "OS Total CPU matches Task Manager utilization, i.e. % Processor Time (delta <= 10%)" ($osCpuDelta -le 10.0) ("WinOS Avg=$([math]::Round($avgWinOs,1))% vs TraceBench Avg=$([math]::Round($avgTbOs,1))% (Delta=$([math]::Round($osCpuDelta,1))%)")
 Assert-Test "Process private working set matches Task Manager Memory column (delta <= 5 MB)" ($memDeltaMb -le 5.0) ("Win PrivateWS=$([math]::Round($avgWinMemMb,1))MB vs TraceBench=$([math]::Round($avgTbMemMb,1))MB")
 Assert-Test "Per-process thread count matches the OS (delta <= 2)" $procThreadOk $procDetail
 Assert-Test "Per-process memory is private working set (within 5% or 10 MB)" $procMemOk $procDetail
