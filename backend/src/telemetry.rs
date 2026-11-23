@@ -931,33 +931,18 @@ impl TelemetryEngine {
                 let mut h_query: isize = 0;
                 let mut h_read: isize = 0;
                 let mut h_write: isize = 0;
-                let mut h_cpu_total: isize = 0;
-                let mut h_cpu_user: isize = 0;
-                let mut h_cpu_priv: isize = 0;
                 let mut query_valid = false;
-                let mut cpu_counters_valid = false;
 
                 unsafe {
                     if win32_ffi::PdhOpenQueryW(std::ptr::null(), 0, &mut h_query) == 0 {
                         let p_read: Vec<u16> = "\\PhysicalDisk(_Total)\\Disk Read Bytes/sec\0".encode_utf16().collect();
                         let p_write: Vec<u16> = "\\PhysicalDisk(_Total)\\Disk Write Bytes/sec\0".encode_utf16().collect();
-                        let wide = |s: &str| -> Vec<u16> { format!("{}\0", s).encode_utf16().collect() };
                         let disk_ok = win32_ffi::PdhAddEnglishCounterW(h_query, p_read.as_ptr(), 0, &mut h_read) == 0
                             && win32_ffi::PdhAddEnglishCounterW(h_query, p_write.as_ptr(), 0, &mut h_write) == 0;
 
-                        // Task Manager's CPU Utilization (Performance and Processes tabs) is time-based, not the
-                        // frequency-scaled % Processor Utility; that figure is exposed separately in system details.
-                        let time_total = wide("\\Processor Information(_Total)\\% Processor Time");
-                        let time_user = wide("\\Processor Information(_Total)\\% User Time");
-                        let time_priv = wide("\\Processor Information(_Total)\\% Privileged Time");
-                        let cpu_ok = win32_ffi::PdhAddEnglishCounterW(h_query, time_total.as_ptr(), 0, &mut h_cpu_total) == 0
-                            && win32_ffi::PdhAddEnglishCounterW(h_query, time_user.as_ptr(), 0, &mut h_cpu_user) == 0
-                            && win32_ffi::PdhAddEnglishCounterW(h_query, time_priv.as_ptr(), 0, &mut h_cpu_priv) == 0;
-
-                        if disk_ok || cpu_ok {
+                        if disk_ok {
                             let _ = win32_ffi::PdhCollectQueryData(h_query);
                             query_valid = true;
-                            cpu_counters_valid = cpu_ok;
                         } else {
                             win32_ffi::PdhCloseQuery(h_query);
                         }
@@ -982,20 +967,6 @@ impl TelemetryEngine {
                             let w_bytes = if w_ok == 0 && vw.CStatus == 0 { vw.doubleValue.max(0.0) as u64 } else { 0 };
                             *disk_io_rates.write() = (r_bytes, w_bytes);
 
-                            if cpu_counters_valid {
-                                let mut vc_tot = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
-                                let mut vc_usr = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
-                                let mut vc_prv = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
-                                let t_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_total, 0x00000200, &mut ct, &mut vc_tot);
-                                let u_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_user, 0x00000200, &mut ct, &mut vc_usr);
-                                let p_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_priv, 0x00000200, &mut ct, &mut vc_prv);
-                                if t_ok == 0 && vc_tot.CStatus == 0 {
-                                    let tot = (vc_tot.doubleValue as f32).clamp(0.0, 100.0);
-                                    let usr = if u_ok == 0 && vc_usr.CStatus == 0 { (vc_usr.doubleValue as f32).clamp(0.0, tot) } else { tot * 0.6 };
-                                    let prv = if p_ok == 0 && vc_prv.CStatus == 0 { (vc_prv.doubleValue as f32).clamp(0.0, tot) } else { (tot - usr).max(0.0) };
-                                    *pdh_os_cpu.write() = Some((tot, usr, prv));
-                                }
-                            }
                         }
                     }
                 }
@@ -2057,7 +2028,7 @@ impl TelemetryEngine {
         let mut cached_global_handles: u32 = 50000;
         let mut cached_global_commit: u64 = 0;
         let mut cached_fg_pid: Option<u32> = None;
-        let mut sys_times_window: VecDeque<(u64, u64, u64)> = VecDeque::with_capacity(12);
+        let mut sys_times_window: VecDeque<(Instant, (u64, u64, u64))> = VecDeque::with_capacity(16);
         let mut cached_os_cpu: (f32, f32, f32) = (0.0, 0.0, 0.0); // (total, user, kernel)
         let mut cached_tree_private_ws: HashMap<u32, u64> = HashMap::new();
         let mut cached_tree_fault_rate: HashMap<u32, u32> = HashMap::new();
@@ -2285,13 +2256,15 @@ impl TelemetryEngine {
                 if ok != 0 {
                     let to_u64 = |ft: win32_ffi::FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
                     let curr = (to_u64(idle), to_u64(kernel), to_u64(user));
-                    if let Some(&oldest) = sys_times_window.front() {
-                        cached_os_cpu = compute_windows_cpu_breakdown(oldest, curr);
-                    }
-                    sys_times_window.push_back(curr);
-                    if sys_times_window.len() > 10 {
+                    sys_times_window.push_back((Instant::now(), curr));
+                    // Keep the newest entry that is at least 1s old as the window start (Task Manager's 1s window)
+                    while sys_times_window.len() >= 2 && sys_times_window[1].0.elapsed() >= Duration::from_millis(1000) {
                         sys_times_window.pop_front();
                     }
+                    if sys_times_window.len() >= 2 {
+                        cached_os_cpu = compute_windows_cpu_breakdown(sys_times_window[0].1, curr);
+                    }
+                    *self.pdh_os_cpu.write() = Some(cached_os_cpu);
                 }
             }
             #[cfg(not(windows))]
