@@ -57,12 +57,20 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         }
     }
 
-    for path in &dist_candidates {
+    // Prefer the most recently built frontend so a stale copy (e.g. backend/dist) cannot shadow a fresh build
+    let newest = dist_candidates
+        .iter()
+        .filter_map(|path| {
+            let index_html = path.join("index.html");
+            let modified = std::fs::metadata(&index_html).ok()?.modified().ok()?;
+            (path.is_dir() && index_html.is_file()).then_some((modified, path.clone()))
+        })
+        .max_by_key(|(modified, _)| *modified);
+
+    if let Some((_, path)) = newest {
         let index_html = path.join("index.html");
-        if path.is_dir() && index_html.is_file() {
-            let serve_dir = ServeDir::new(path).fallback(ServeFile::new(index_html));
-            return api_router.fallback_service(serve_dir);
-        }
+        let serve_dir = ServeDir::new(path).fallback(ServeFile::new(index_html));
+        return api_router.fallback_service(serve_dir);
     }
 
     api_router

@@ -447,6 +447,17 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
             </button>
           )}
 
+          {selectedPid === 0 && !replaySession && (
+            <button
+              onClick={() => document.getElementById('system-details')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 px-3.5 py-2.5 rounded-xl font-bold text-xs border border-slate-200 dark:border-slate-700/80 transition cursor-pointer shadow-2xs hover:border-blue-400 dark:hover:border-blue-500"
+              title="CPU, Memory, Disk, Ethernet, Wi-Fi and GPU details (Task Manager style)"
+            >
+              <Layers size={14} className="text-blue-500" />
+              <span>Hardware Details</span>
+            </button>
+          )}
+
           {replaySession ? (
             <button
               onClick={onExitReplay}

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 pub struct CpuDetails {
     pub name: String,
     pub utilization_pct: f32,
+    pub busy_time_pct: f32,
     pub speed_mhz: f64,
     pub base_speed_mhz: f64,
     pub sockets: u32,
@@ -202,6 +203,7 @@ struct DiskDyn {
 #[derive(Clone, Default)]
 struct DynamicDetails {
     speed_mhz: f64,
+    busy_time_pct: f64,
     processes: u32,
     threads: u32,
     handles: u32,
@@ -625,6 +627,7 @@ pub fn start_sampler(
             .spawn(move || {
                 let Some(pdh) = Pdh::new() else { return };
                 let c_freq = pdh.add("\\Processor Information(_Total)\\Actual Frequency");
+                let c_busy = pdh.add("\\Processor Information(_Total)\\% Processor Time");
                 let c_std_n = pdh.add("\\Memory\\Standby Cache Normal Priority Bytes");
                 let c_std_r = pdh.add("\\Memory\\Standby Cache Reserve Bytes");
                 let c_std_c = pdh.add("\\Memory\\Standby Cache Core Bytes");
@@ -648,6 +651,7 @@ pub fn start_sampler(
                     }
                     let mut d = DynamicDetails::default();
                     d.speed_mhz = pdh.value(c_freq).unwrap_or(0.0);
+                    d.busy_time_pct = pdh.value(c_busy).unwrap_or(0.0).clamp(0.0, 100.0);
 
                     unsafe {
                         let mut info = std::mem::zeroed::<ffi::PERFORMANCE_INFORMATION>();
@@ -819,6 +823,7 @@ impl TelemetryEngine {
         let cpu = CpuDetails {
             name: if cpu_name.is_empty() { brand } else { cpu_name },
             utilization_pct: (*self.pdh_os_cpu.read()).map(|c| c.0).unwrap_or(0.0),
+            busy_time_pct: dynamic.busy_time_pct as f32,
             speed_mhz: dynamic.speed_mhz,
             base_speed_mhz: base_mhz,
             sockets: st.sockets.max(1),
