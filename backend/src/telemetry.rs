@@ -1057,6 +1057,7 @@ impl TelemetryEngine {
     }
 
     pub fn get_hardware_system_info(&self) -> HardwareSystemInfo {
+        self.details.ensure_static_loading();
         let serial_ports = {
             let now = Instant::now();
             let cached = self.serial_ports_cache.read();
@@ -1078,7 +1079,7 @@ impl TelemetryEngine {
             let per_iface = self.per_iface_metrics.read();
             let rates = net_guard.2;
             for (name, data) in net.iter() {
-                let iface_type = classify_interface(name).to_string();
+                let iface_type = self.details.classify(name).to_string();
                 let (rx_rate, tx_rate) = if let Some(&(r, t)) = per_iface.2.get(name) {
                     (r, t)
                 } else if iface_type == "wifi" {
@@ -2339,7 +2340,7 @@ impl TelemetryEngine {
                         let rx = data.total_received();
                         let tx = data.total_transmitted();
                         cur_per_iface.insert(iface.clone(), (rx, tx));
-                        let kind = classify_interface(iface);
+                        let kind = self.details.classify(iface);
                         cur_totals.total_rx += rx;
                         cur_totals.total_tx += tx;
                         if kind == "wifi" {

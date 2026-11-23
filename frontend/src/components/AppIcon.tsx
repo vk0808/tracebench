@@ -1,4 +1,5 @@
 import React from 'react';
+import { API_ORIGIN } from '../api';
 import {
   Monitor,
   Terminal,
@@ -74,7 +75,7 @@ export const AppIcon: React.FC<AppIconProps> = ({ name, pid, className = '', siz
   if (pid !== undefined && pid > 0 && !imgFailed) {
     return (
       <img
-        src={`http://localhost:4820/api/process/${pid}/icon`}
+        src={`${API_ORIGIN}/api/process/${pid}/icon`}
         alt={name}
         width={size}
         height={size}

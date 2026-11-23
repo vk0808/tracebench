@@ -287,7 +287,7 @@ export const BenchmarkPdfReportModal: React.FC<BenchmarkPdfReportModalProps> = (
                     </tr>
                   )}
                   <tr>
-                    <td className="py-2 pr-3 font-sans font-semibold text-slate-800">Memory Working Set (RSS)</td>
+                    <td className="py-2 pr-3 font-sans font-semibold text-slate-800">Memory Footprint (Private WS / RSS)</td>
                     <td className="py-2 px-2 text-right text-slate-600">{formatBytes(stats.rssInitial)}</td>
                     <td className="py-2 px-2 text-right text-slate-700">{formatBytes(stats.rssAvg)}</td>
                     <td className="py-2 px-2 text-right text-slate-600">

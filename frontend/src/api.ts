@@ -17,6 +17,7 @@ const API_BASE = isDev
   : typeof window !== 'undefined'
   ? window.location.origin
   : 'http://localhost:4820';
+export const API_ORIGIN = API_BASE;
 const WS_BASE = isDev
   ? 'ws://localhost:4820/ws'
   : typeof window !== 'undefined'

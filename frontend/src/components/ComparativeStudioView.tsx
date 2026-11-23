@@ -779,7 +779,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
                       />
 
                       <MetricCard
-                        title={`${app.name} — Individual Working Set Memory`}
+                        title={`${app.name} — Individual Memory Footprint`}
                         labels={appData.labels.length > 0 ? appData.labels : labels}
                         currentValue={stat ? formatMemoryMb(stat.currentRssMb) : '0 MB'}
                         peakValue={stat ? formatMemoryMb(stat.peakRssMb) : '0 MB'}

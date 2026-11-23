@@ -9,13 +9,11 @@ import {
   formatMemoryMb,
   formatCpu,
   formatCount,
-  formatDuration,
 } from '../utils/formatters';
 import {
   Square,
   Bookmark,
   Play,
-  Monitor,
   Layers,
   ChevronDown,
   Search,
@@ -29,7 +27,6 @@ import {
   Radio,
   Tv,
   History,
-  Filter,
 } from 'lucide-react';
 import { addSessionAnnotation, fetchHardwareInfo } from '../api';
 
@@ -87,11 +84,10 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
 
   const [sliderOffsetIndex, setSliderOffsetIndex] = useState<number>(0);
   const [isLiveTail, setIsLiveTail] = useState<boolean>(true);
-  const [hoveredTimeIndex, setHoveredTimeIndex] = useState<number | null>(null);
+  const [, setHoveredTimeIndex] = useState<number | null>(null);
   const [maximizedCard, setMaximizedCard] = useState<string | null>(null);
   const [annotationText, setAnnotationText] = useState('');
   const [hardwareInfo, setHardwareInfo] = useState<HardwareSystemInfo | null>(null);
-  const [netFilter, setNetFilter] = useState<string>('ALL');
   const [ethFilter, setEthFilter] = useState<string>('ALL');
   const [wifiFilter, setWifiFilter] = useState<string>('ALL');
   const [virtFilter, setVirtFilter] = useState<string>('ALL');
@@ -196,9 +192,17 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
   }, [showPicker, maximizedCard]);
 
   // Always keep live tail active when switching selected targets
-  React.useEffect(() => {
+  const [liveTailPid, setLiveTailPid] = useState(selectedPid);
+  if (liveTailPid !== selectedPid) {
+    setLiveTailPid(selectedPid);
     setIsLiveTail(true);
-  }, [selectedPid]);
+  }
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
 
   const maxSliderOffset = useMemo(() => {
     if (samples.length === 0 || pointsNeeded === Infinity) return 0;
@@ -240,23 +244,18 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
         return `${h}:${m}:${sec}`;
       });
     }
-    return visibleSamples.map((s, idx) => {
-      const wallTime = s.wall_clock_ms || (Date.now() - (visibleSamples[visibleSamples.length - 1].timestamp_ms - s.timestamp_ms));
+    return visibleSamples.map((s) => {
+      const wallTime = s.wall_clock_ms || (nowMs - (visibleSamples[visibleSamples.length - 1].timestamp_ms - s.timestamp_ms));
       const d = new Date(wallTime);
       const h = d.getHours().toString().padStart(2, '0');
       const m = d.getMinutes().toString().padStart(2, '0');
       const sec = d.getSeconds().toString().padStart(2, '0');
       return `${h}:${m}:${sec}`;
     });
-  }, [visibleSamples, replaySession]);
+  }, [visibleSamples, replaySession, nowMs]);
 
   const activeSample = useMemo(() => {
     return samples.length > 0 ? samples[samples.length - 1] : null;
-  }, [samples]);
-
-  const maxDurationSec = useMemo(() => {
-    if (samples.length === 0) return 60;
-    return Math.ceil(samples[samples.length - 1].timestamp_ms / 1000);
   }, [samples]);
 
   const stats = useMemo(() => {
@@ -302,11 +301,6 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
       console.error('Failed to add annotation:', err);
     }
   };
-
-  const currentWindowSec = useMemo(() => {
-    if (windowPreset === 'all' || pointsNeeded === Infinity) return maxDurationSec;
-    return pointsNeeded / 10;
-  }, [windowPreset, pointsNeeded, maxDurationSec]);
 
   const handleSetPreset = (preset: '10s' | '30s' | '1m' | '5m' | 'all') => {
     setWindowPreset(preset);

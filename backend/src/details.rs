@@ -225,6 +225,7 @@ pub struct DetailsStore {
     static_info: RwLock<Option<StaticDetails>>,
     static_loading: AtomicBool,
     static_last_fail: RwLock<Option<Instant>>,
+    nic_desc: RwLock<HashMap<String, String>>,
 }
 
 impl DetailsStore {
@@ -235,10 +236,11 @@ impl DetailsStore {
             static_info: RwLock::new(None),
             static_loading: AtomicBool::new(false),
             static_last_fail: RwLock::new(None),
+            nic_desc: RwLock::new(HashMap::new()),
         }
     }
 
-    fn ensure_static_loading(self: &Arc<Self>) {
+    pub fn ensure_static_loading(self: &Arc<Self>) {
         if self.static_info.read().is_some() {
             return;
         }
@@ -255,7 +257,10 @@ impl DetailsStore {
             .name("tb-static-hw".into())
             .spawn(move || {
                 match load_static_details() {
-                    Some(s) => *store.static_info.write() = Some(s),
+                    Some(s) => {
+                        *store.nic_desc.write() = s.adapters.iter().map(|a| (a.name.to_lowercase(), a.description.clone())).collect();
+                        *store.static_info.write() = Some(s);
+                    }
                     None => *store.static_last_fail.write() = Some(Instant::now()),
                 }
                 store.static_loading.store(false, Ordering::SeqCst);
@@ -766,6 +771,20 @@ fn disk_media_label(media: &str, bus: &str) -> String {
 }
 
 impl DetailsStore {
+    /// Name-based classification, refined by the driver description once known (e.g. a virtual adapter named "Ethernet 5").
+    pub fn classify(&self, name: &str) -> &'static str {
+        let kind = classify_interface(name);
+        if kind == "ethernet" {
+            if let Some(desc) = self.nic_desc.read().get(&name.to_lowercase()) {
+                let by_desc = classify_interface(desc);
+                if by_desc == "virtual" || by_desc == "wifi" {
+                    return by_desc;
+                }
+            }
+        }
+        kind
+    }
+
     pub fn primary_gpu_name(&self) -> Option<String> {
         self.static_info.read().as_ref().and_then(|s| s.gpus.first()).map(|g| g.name.clone()).filter(|n| !n.is_empty())
     }
@@ -882,15 +901,7 @@ impl TelemetryEngine {
             let per = self.per_iface_metrics.read();
             for (name, data) in nets.iter() {
                 let nic = st.adapters.iter().find(|a| a.name.eq_ignore_ascii_case(name));
-                let mut kind = classify_interface(name);
-                if kind == "ethernet" {
-                    if let Some(n) = nic {
-                        let by_desc = classify_interface(&n.description);
-                        if by_desc == "virtual" || by_desc == "wifi" {
-                            kind = by_desc;
-                        }
-                    }
-                }
+                let kind = store.classify(name);
                 if kind == "loopback" {
                     continue;
                 }
@@ -998,6 +1009,17 @@ mod tests {
         assert_eq!(parse_disk_instance("0 c: d:"), Some(("0".to_string(), vec!["C:".to_string(), "D:".to_string()])));
         assert_eq!(parse_disk_instance("1 e:"), Some(("1".to_string(), vec!["E:".to_string()])));
         assert_eq!(parse_disk_instance("_Total"), None);
+    }
+
+    #[test]
+    fn classifies_adapters_by_driver_description() {
+        let store = DetailsStore::new();
+        assert_eq!(store.classify("Ethernet 5"), "ethernet");
+        store.nic_desc.write().insert("ethernet 5".into(), "Check Point Virtual Network Adapter For Endpoint VPN Client".into());
+        store.nic_desc.write().insert("ethernet 4".into(), "Realtek USB FE Family Controller".into());
+        assert_eq!(store.classify("Ethernet 5"), "virtual");
+        assert_eq!(store.classify("Ethernet 4"), "ethernet");
+        assert_eq!(store.classify("Wi-Fi"), "wifi");
     }
 
     #[test]

@@ -609,7 +609,7 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
                   </div>
 
                   <div className="bg-slate-50 dark:bg-[#070b14] p-3 rounded-xl border border-slate-200 dark:border-slate-850">
-                    <span className="text-[10px] text-slate-400 block uppercase font-bold">RAM Working Set</span>
+                    <span className="text-[10px] text-slate-400 block uppercase font-bold">RAM Footprint</span>
                     <span className="text-sm font-bold text-purple-600 dark:text-purple-400 mt-0.5 block">
                       Peak {formatBytes(inspectorSession.peak_rss_bytes)}
                     </span>
