@@ -41,6 +41,7 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         .route("/api/dumps", get(list_dumps_handler))
         .route("/api/dumps/:filename/download", get(download_dump_handler))
         .route("/api/system/hardware", get(get_hardware_system_info_handler))
+        .route("/api/system/details", get(get_system_details_handler))
         .route("/ws", get(websocket_handler))
         .with_state(Arc::new(engine));
 
@@ -87,7 +88,10 @@ async fn get_process_stack(
     State(engine): State<Arc<TelemetryEngine>>,
     Path(pid): Path<u32>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    match engine.get_detailed_process_stack(pid) {
+    let stack = tokio::task::spawn_blocking(move || engine.get_detailed_process_stack(pid))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match stack {
         Some(stack) => Ok(Json(serde_json::json!({ "stack": stack }))),
         None => Err((
             StatusCode::NOT_FOUND,
@@ -469,6 +473,12 @@ async fn download_dump_handler(
     }
 
     Ok((headers, bytes))
+}
+
+async fn get_system_details_handler(
+    State(engine): State<Arc<TelemetryEngine>>,
+) -> Json<crate::details::SystemDetails> {
+    Json(engine.get_system_details())
 }
 
 async fn get_hardware_system_info_handler(

@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 use sysinfo::{Disks, MemoryRefreshKind, Networks, Pid, ProcessRefreshKind, System};
 use tokio::sync::broadcast;
 
@@ -35,7 +35,6 @@ mod win32_ffi {
         pub fn CloseHandle(hObject: isize) -> i32;
         pub fn GetProcessHandleCount(hProcess: isize, pdwHandleCount: *mut u32) -> i32;
         pub fn K32GetPerformanceInfo(pPerformanceInformation: *mut PERFORMANCE_INFORMATION, cb: u32) -> i32;
-        pub fn K32GetProcessMemoryInfo(hProcess: isize, ppsmemCounters: *mut PROCESS_MEMORY_COUNTERS_EX, cb: u32) -> i32;
         pub fn QueryFullProcessImageNameW(hProcess: isize, dwFlags: u32, lpExeName: *mut u16, lpdwSize: *mut u32) -> i32;
         pub fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> isize;
         pub fn Thread32First(hSnapshot: isize, lpte: *mut THREADENTRY32) -> i32;
@@ -43,6 +42,26 @@ mod win32_ffi {
         pub fn Module32FirstW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
         pub fn Module32NextW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
         pub fn GetSystemTimes(lpIdleTime: *mut FILETIME, lpKernelTime: *mut FILETIME, lpUserTime: *mut FILETIME) -> i32;
+        pub fn GetProcessTimes(hProcess: isize, lpCreationTime: *mut FILETIME, lpExitTime: *mut FILETIME, lpKernelTime: *mut FILETIME, lpUserTime: *mut FILETIME) -> i32;
+        #[link_name = "K32GetProcessMemoryInfo"]
+        pub fn K32GetProcessMemoryInfoEx2(hProcess: isize, ppsmemCounters: *mut PROCESS_MEMORY_COUNTERS_EX2, cb: u32) -> i32;
+    }
+
+    #[repr(C)]
+    pub struct PROCESS_MEMORY_COUNTERS_EX2 {
+        pub cb: u32,
+        pub PageFaultCount: u32,
+        pub PeakWorkingSetSize: usize,
+        pub WorkingSetSize: usize,
+        pub QuotaPeakPagedPoolUsage: usize,
+        pub QuotaPagedPoolUsage: usize,
+        pub QuotaPeakNonPagedPoolUsage: usize,
+        pub QuotaNonPagedPoolUsage: usize,
+        pub PagefileUsage: usize,
+        pub PeakPagefileUsage: usize,
+        pub PrivateUsage: usize,
+        pub PrivateWorkingSetSize: usize,
+        pub SharedCommitUsage: u64,
     }
 
     #[repr(C)]
@@ -161,21 +180,6 @@ mod win32_ffi {
         pub hModule: isize,
         pub szModule: [u16; 256],
         pub szExePath: [u16; 260],
-    }
-
-    #[repr(C)]
-    pub struct PROCESS_MEMORY_COUNTERS_EX {
-        pub cb: u32,
-        pub PageFaultCount: u32,
-        pub PeakWorkingSetSize: usize,
-        pub WorkingSetSize: usize,
-        pub QuotaPeakPagedPoolUsage: usize,
-        pub QuotaPagedPoolUsage: usize,
-        pub QuotaPeakNonPagedPoolUsage: usize,
-        pub QuotaNonPagedPoolUsage: usize,
-        pub PagefileUsage: usize,
-        pub PeakPagefileUsage: usize,
-        pub PrivateUsage: usize,
     }
 
     #[repr(C)]
@@ -328,7 +332,8 @@ pub struct ActiveSessionState {
 
 #[derive(Clone)]
 pub struct TelemetryEngine {
-    sys: Arc<RwLock<System>>,
+    pub(crate) sys: Arc<RwLock<System>>,
+    pub details: Arc<crate::details::DetailsStore>,
     pub db: Database,
     pub active_session: Arc<RwLock<Option<ActiveSessionState>>>,
     pub live_monitored_pids: Arc<RwLock<HashSet<u32>>>,
@@ -409,33 +414,160 @@ fn get_os_performance_info() -> Option<(u32, u32, u32, u64)> {
 }
 
 #[cfg(windows)]
-fn get_process_commit_bytes(pid: u32) -> u64 {
+#[derive(Default, Clone, Copy)]
+struct ProcMemDetail {
+    commit: u64,
+    private_ws: u64,
+    page_faults: u64,
+}
+
+/// Commit charge, private working set (the figure Task Manager's Memory column shows) and cumulative page faults.
+#[cfg(windows)]
+fn get_process_memory_detail(pid: u32) -> Option<ProcMemDetail> {
     unsafe {
-        let handle = win32_ffi::OpenProcess(
-            win32_ffi::PROCESS_QUERY_LIMITED_INFORMATION,
-            0,
-            pid,
-        );
+        let handle = win32_ffi::OpenProcess(win32_ffi::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle == 0 {
-            return 0;
+            return None;
         }
-        let mut mem_counters = std::mem::zeroed::<win32_ffi::PROCESS_MEMORY_COUNTERS_EX>();
-        mem_counters.cb = std::mem::size_of::<win32_ffi::PROCESS_MEMORY_COUNTERS_EX>() as u32;
-        let res = win32_ffi::K32GetProcessMemoryInfo(
-            handle,
-            &mut mem_counters,
-            mem_counters.cb,
-        );
+        let mut c = std::mem::zeroed::<win32_ffi::PROCESS_MEMORY_COUNTERS_EX2>();
+        c.cb = std::mem::size_of::<win32_ffi::PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        let res = win32_ffi::K32GetProcessMemoryInfoEx2(handle, &mut c, c.cb);
         win32_ffi::CloseHandle(handle);
-        if res != 0 {
-            if mem_counters.PrivateUsage > 0 {
-                mem_counters.PrivateUsage as u64
-            } else {
-                mem_counters.PagefileUsage as u64
-            }
-        } else {
-            0
+        if res == 0 {
+            return None;
         }
+        Some(ProcMemDetail {
+            commit: if c.PrivateUsage > 0 { c.PrivateUsage as u64 } else { c.PagefileUsage as u64 },
+            private_ws: c.PrivateWorkingSetSize as u64,
+            page_faults: c.PageFaultCount as u64,
+        })
+    }
+}
+
+/// Cumulative (kernel, user) CPU time of a process in 100ns units.
+#[cfg(windows)]
+fn get_process_cpu_times(pid: u32) -> Option<(u64, u64)> {
+    unsafe {
+        let handle = win32_ffi::OpenProcess(win32_ffi::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle == 0 {
+            return None;
+        }
+        let (mut c, mut e, mut k, mut u) = (
+            win32_ffi::FILETIME::default(),
+            win32_ffi::FILETIME::default(),
+            win32_ffi::FILETIME::default(),
+            win32_ffi::FILETIME::default(),
+        );
+        let ok = win32_ffi::GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u);
+        win32_ffi::CloseHandle(handle);
+        if ok == 0 {
+            return None;
+        }
+        let to_u64 = |ft: win32_ffi::FILETIME| ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+        Some((to_u64(k), to_u64(u)))
+    }
+}
+
+#[cfg(windows)]
+#[derive(Default, Clone, Copy)]
+struct ProcSnap {
+    threads: u32,
+    private_ws: u64,
+    commit: u64,
+}
+
+#[cfg(windows)]
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQuerySystemInformation(class: u32, buf: *mut u8, len: u32, ret_len: *mut u32) -> i32;
+}
+
+/// Thread count, private working set and private commit of every process from a single
+/// NtQuerySystemInformation(SystemProcessInformation) call (x64 layout).
+#[cfg(windows)]
+fn snapshot_processes() -> HashMap<u32, ProcSnap> {
+    let mut map: HashMap<u32, ProcSnap> = HashMap::new();
+    let mut buf: Vec<u64> = vec![0; 1 << 18];
+    for _ in 0..6 {
+        let mut ret = 0u32;
+        let st = unsafe { NtQuerySystemInformation(5, buf.as_mut_ptr() as *mut u8, (buf.len() * 8) as u32, &mut ret) };
+        if st == 0xC000_0004u32 as i32 {
+            buf = vec![0; (ret as usize / 8) + (1 << 15)];
+            continue;
+        }
+        if st < 0 {
+            return map;
+        }
+        let base = buf.as_ptr() as *const u8;
+        let mut off = 0usize;
+        loop {
+            unsafe {
+                let p = base.add(off);
+                let next = std::ptr::read_unaligned(p as *const u32) as usize;
+                let pid = std::ptr::read_unaligned(p.add(80) as *const usize) as u32;
+                map.insert(
+                    pid,
+                    ProcSnap {
+                        threads: std::ptr::read_unaligned(p.add(4) as *const u32),
+                        private_ws: std::ptr::read_unaligned(p.add(8) as *const i64).max(0) as u64,
+                        commit: std::ptr::read_unaligned(p.add(200) as *const usize) as u64,
+                    },
+                );
+                if next == 0 {
+                    break;
+                }
+                off += next;
+            }
+        }
+        return map;
+    }
+    map
+}
+
+#[cfg(windows)]
+fn count_threads_by_pid() -> HashMap<u32, u32> {
+    snapshot_processes().into_iter().map(|(p, s)| (p, s.threads)).collect()
+}
+
+/// Per-process CPU from kernel/user time deltas over a ~1s window, as a percentage of total machine capacity.
+#[cfg(windows)]
+#[derive(Default)]
+struct ProcCpuTracker {
+    hist: HashMap<u32, VecDeque<(Instant, u64, u64)>>,
+}
+
+#[cfg(windows)]
+impl ProcCpuTracker {
+    fn update(&mut self, pids: &[u32], cores: f64) -> HashMap<u32, (f32, f32)> {
+        let now = Instant::now();
+        let live: HashSet<u32> = pids.iter().copied().collect();
+        self.hist.retain(|p, _| live.contains(p));
+        let mut out = HashMap::new();
+        for &pid in pids {
+            let Some((k, u)) = get_process_cpu_times(pid) else {
+                self.hist.remove(&pid);
+                continue;
+            };
+            let q = self.hist.entry(pid).or_default();
+            if let Some(&(t0, k0, u0)) = q.front() {
+                let dt = now.duration_since(t0).as_secs_f64();
+                if dt > 0.0 {
+                    let denom = dt * 1e7 * cores;
+                    out.insert(
+                        pid,
+                        (
+                            (u.saturating_sub(u0) as f64 / denom * 100.0) as f32,
+                            (k.saturating_sub(k0) as f64 / denom * 100.0) as f32,
+                        ),
+                    );
+                }
+            }
+            q.push_back((now, k, u));
+            if q.len() > 3 {
+                q.pop_front();
+            }
+        }
+        out
     }
 }
 
@@ -728,8 +860,8 @@ impl TelemetryEngine {
         networks.refresh();
         let mut init_totals = NetworkTotals::default();
         for (iface, data) in networks.iter() {
-            let rx = data.received();
-            let tx = data.transmitted();
+            let rx = data.total_received();
+            let tx = data.total_transmitted();
             let kind = classify_interface(iface);
             init_totals.total_rx += rx;
             init_totals.total_tx += tx;
@@ -746,19 +878,21 @@ impl TelemetryEngine {
         }
         let mut init_per_iface = HashMap::new();
         for (iface, data) in networks.iter() {
-            init_per_iface.insert(iface.clone(), (data.received(), data.transmitted()));
+            init_per_iface.insert(iface.clone(), (data.total_received(), data.total_transmitted()));
         }
         let net_metrics = Arc::new(RwLock::new((Instant::now(), init_totals, LiveNetRates::default())));
         let per_iface_metrics = Arc::new(RwLock::new((Instant::now(), init_per_iface, HashMap::new())));
         let disk_io_rates = Arc::new(RwLock::new((0u64, 0u64)));
         let pdh_os_cpu = Arc::new(RwLock::new(None));
-        let gpu_metrics = Arc::new(RwLock::new((0.0f32, 2147479552u64))); // Default to active system GPU
+        let gpu_metrics = Arc::new(RwLock::new((0.0f32, 0u64)));
         let gpu_name = detect_gpu_adapter_name();
         let initial_serial_ports = get_system_serial_ports();
         let serial_ports_cache = Arc::new(RwLock::new((Instant::now(), initial_serial_ports)));
 
+        let details = Arc::new(crate::details::DetailsStore::new());
         let engine = TelemetryEngine {
             sys: Arc::new(RwLock::new(sys)),
+            details: details.clone(),
             db,
             active_session: Arc::new(RwLock::new(None)),
             live_monitored_pids: Arc::new(RwLock::new(initial_pids)),
@@ -779,6 +913,15 @@ impl TelemetryEngine {
             active_flight_recordings: Arc::new(RwLock::new(HashMap::new())),
         };
 
+        let engine_active = engine.clone();
+        crate::details::start_sampler(
+            details,
+            gpu_metrics.clone(),
+            Arc::new(move || {
+                engine_active.sample_broadcaster.receiver_count() > 0 || engine_active.active_session.read().is_some()
+            }),
+        );
+
         // Lightweight single-instance PDH sampler for system-wide Disk I/O & hardware-cycle OS CPU
         // (non-wildcard _Total counters only, ~0.01% CPU)
         let engine_disk = engine.clone();
@@ -793,20 +936,32 @@ impl TelemetryEngine {
                 let mut h_cpu_priv: isize = 0;
                 let mut query_valid = false;
                 let mut cpu_counters_valid = false;
+                let mut cpu_user_is_derived = false;
 
                 unsafe {
                     if win32_ffi::PdhOpenQueryW(std::ptr::null(), 0, &mut h_query) == 0 {
                         let p_read: Vec<u16> = "\\PhysicalDisk(_Total)\\Disk Read Bytes/sec\0".encode_utf16().collect();
                         let p_write: Vec<u16> = "\\PhysicalDisk(_Total)\\Disk Write Bytes/sec\0".encode_utf16().collect();
-                        let p_cpu_tot: Vec<u16> = "\\Processor Information(_Total)\\% Processor Time\0".encode_utf16().collect();
-                        let p_cpu_usr: Vec<u16> = "\\Processor Information(_Total)\\% User Time\0".encode_utf16().collect();
-                        let p_cpu_prv: Vec<u16> = "\\Processor Information(_Total)\\% Privileged Time\0".encode_utf16().collect();
-
+                        let wide = |s: &str| -> Vec<u16> { format!("{}\0", s).encode_utf16().collect() };
                         let disk_ok = win32_ffi::PdhAddEnglishCounterW(h_query, p_read.as_ptr(), 0, &mut h_read) == 0
                             && win32_ffi::PdhAddEnglishCounterW(h_query, p_write.as_ptr(), 0, &mut h_write) == 0;
-                        let cpu_ok = win32_ffi::PdhAddEnglishCounterW(h_query, p_cpu_tot.as_ptr(), 0, &mut h_cpu_total) == 0
-                            && win32_ffi::PdhAddEnglishCounterW(h_query, p_cpu_usr.as_ptr(), 0, &mut h_cpu_user) == 0
-                            && win32_ffi::PdhAddEnglishCounterW(h_query, p_cpu_prv.as_ptr(), 0, &mut h_cpu_priv) == 0;
+
+                        // Task Manager reports frequency-scaled "% Processor Utility"; plain "% Processor Time"
+                        // reads ~100% whenever cores are busy even when throttled. Fall back to Time counters.
+                        let util_total = wide("\\Processor Information(_Total)\\% Processor Utility");
+                        let util_priv = wide("\\Processor Information(_Total)\\% Privileged Utility");
+                        let mut cpu_ok = win32_ffi::PdhAddEnglishCounterW(h_query, util_total.as_ptr(), 0, &mut h_cpu_total) == 0
+                            && win32_ffi::PdhAddEnglishCounterW(h_query, util_priv.as_ptr(), 0, &mut h_cpu_priv) == 0;
+                        if cpu_ok {
+                            cpu_user_is_derived = true;
+                        } else {
+                            let time_total = wide("\\Processor Information(_Total)\\% Processor Time");
+                            let time_user = wide("\\Processor Information(_Total)\\% User Time");
+                            let time_priv = wide("\\Processor Information(_Total)\\% Privileged Time");
+                            cpu_ok = win32_ffi::PdhAddEnglishCounterW(h_query, time_total.as_ptr(), 0, &mut h_cpu_total) == 0
+                                && win32_ffi::PdhAddEnglishCounterW(h_query, time_user.as_ptr(), 0, &mut h_cpu_user) == 0
+                                && win32_ffi::PdhAddEnglishCounterW(h_query, time_priv.as_ptr(), 0, &mut h_cpu_priv) == 0;
+                        }
 
                         if disk_ok || cpu_ok {
                             let _ = win32_ffi::PdhCollectQueryData(h_query);
@@ -841,12 +996,18 @@ impl TelemetryEngine {
                                 let mut vc_usr = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
                                 let mut vc_prv = win32_ffi::PDH_FMT_COUNTERVALUE { CStatus: 0, doubleValue: 0.0 };
                                 let t_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_total, 0x00000200, &mut ct, &mut vc_tot);
-                                let u_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_user, 0x00000200, &mut ct, &mut vc_usr);
+                                let u_ok = if cpu_user_is_derived { 0 } else { win32_ffi::PdhGetFormattedCounterValue(h_cpu_user, 0x00000200, &mut ct, &mut vc_usr) };
                                 let p_ok = win32_ffi::PdhGetFormattedCounterValue(h_cpu_priv, 0x00000200, &mut ct, &mut vc_prv);
                                 if t_ok == 0 && vc_tot.CStatus == 0 {
                                     let tot = (vc_tot.doubleValue as f32).clamp(0.0, 100.0);
-                                    let usr = if u_ok == 0 && vc_usr.CStatus == 0 { (vc_usr.doubleValue as f32).clamp(0.0, tot) } else { tot * 0.6 };
-                                    let prv = if p_ok == 0 && vc_prv.CStatus == 0 { (vc_prv.doubleValue as f32).clamp(0.0, tot) } else { (tot - usr).max(0.0) };
+                                    let prv_raw = if p_ok == 0 && vc_prv.CStatus == 0 { Some((vc_prv.doubleValue as f32).clamp(0.0, tot)) } else { None };
+                                    let (usr, prv) = if cpu_user_is_derived {
+                                        let prv = prv_raw.unwrap_or(tot * 0.4);
+                                        ((tot - prv).max(0.0), prv)
+                                    } else {
+                                        let usr = if u_ok == 0 && vc_usr.CStatus == 0 { (vc_usr.doubleValue as f32).clamp(0.0, tot) } else { tot * 0.6 };
+                                        (usr, prv_raw.unwrap_or((tot - usr).max(0.0)))
+                                    };
                                     *pdh_os_cpu.write() = Some((tot, usr, prv));
                                 }
                             }
@@ -933,8 +1094,8 @@ impl TelemetryEngine {
                 network_interfaces.push(NetworkInterfaceInfo {
                     name: name.clone(),
                     interface_type: iface_type,
-                    total_received_bytes: data.received(),
-                    total_transmitted_bytes: data.transmitted(),
+                    total_received_bytes: data.total_received(),
+                    total_transmitted_bytes: data.total_transmitted(),
                     current_recv_bytes_sec: rx_rate,
                     current_sent_bytes_sec: tx_rate,
                 });
@@ -945,7 +1106,7 @@ impl TelemetryEngine {
         let gpu_adapters = vec![
             GpuAdapterInfo {
                 id: "gpu_0".to_string(),
-                name: self.gpu_name.clone(),
+                name: self.details.primary_gpu_name().unwrap_or_else(|| self.gpu_name.clone()),
                 util_pct: gpu.0,
                 dedicated_mem_bytes: gpu.1,
             }
@@ -1434,9 +1595,17 @@ impl TelemetryEngine {
     }
 
     pub fn calculate_file_sha256(&self, path: &Path) -> Option<String> {
-        if !path.exists() {
-            return None;
+        static SHA_CACHE: OnceLock<RwLock<HashMap<std::path::PathBuf, (u64, Option<SystemTime>, String)>>> = OnceLock::new();
+        let cache = SHA_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+
+        let meta = std::fs::metadata(path).ok()?;
+        let (len, mtime) = (meta.len(), meta.modified().ok());
+        if let Some((l, m, h)) = cache.read().get(path) {
+            if *l == len && *m == mtime {
+                return Some(h.clone());
+            }
         }
+
         let mut file = File::open(path).ok()?;
         let mut hasher = Sha256::new();
         let mut buffer = [0u8; 65536];
@@ -1447,7 +1616,9 @@ impl TelemetryEngine {
             }
             hasher.update(&buffer[..count]);
         }
-        Some(format!("{:x}", hasher.finalize()))
+        let hash = format!("{:x}", hasher.finalize());
+        cache.write().insert(path.to_path_buf(), (len, mtime, hash.clone()));
+        Some(hash)
     }
 
     pub fn get_icon_for_pid(&self, pid: u32) -> Option<Vec<u8>> {
@@ -1539,6 +1710,9 @@ impl TelemetryEngine {
             }
         }
 
+        #[cfg(windows)]
+        let snap_map = snapshot_processes();
+
         let mut list = Vec::new();
         let num_cpus = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -1573,20 +1747,32 @@ impl TelemetryEngine {
 
                 let normalized_cpu = ((proc.cpu_usage() / num_cpus).min(100.0) * 10.0).round() / 10.0;
 
+                #[cfg(windows)]
+                let (mem_rss, mem_commit) = match snap_map.get(&p_u32) {
+                    Some(d) if d.private_ws > 0 => (d.private_ws, d.commit),
+                    _ => (proc.memory(), proc.memory()),
+                };
+                #[cfg(not(windows))]
+                let (mem_rss, mem_commit) = (proc.memory(), proc.virtual_memory());
+                #[cfg(windows)]
+                let threads = snap_map.get(&p_u32).map(|s| s.threads).unwrap_or(1);
+                #[cfg(not(windows))]
+                let threads = proc.tasks().map(|t| t.len() as u32).unwrap_or(1);
+
                 list.push(ProcessSummary {
                     pid: p_u32,
                     name: friendly,
                     executable_path: exe_path,
                     cmdline: Vec::new(),
                     cpu_usage: normalized_cpu,
-                    memory_rss: proc.memory(),
-                    memory_vsz: proc.memory(),
+                    memory_rss: mem_rss,
+                    memory_vsz: mem_commit,
                     disk_read_bytes: proc.disk_usage().read_bytes,
                     disk_write_bytes: proc.disk_usage().written_bytes,
                     is_foreground: is_fg,
                     parent_pid: proc.parent().map(|p| p.as_u32()),
                     children_pids: parent_to_children.get(&p_u32).cloned().unwrap_or_default(),
-                    thread_count: if is_fg { proc.tasks().map(|t| t.len()).unwrap_or(1) } else { 1 },
+                    thread_count: threads as _,
                 });
             }
         }
@@ -1619,7 +1805,7 @@ impl TelemetryEngine {
                 storage_summary.insert("Hardware Serial/COM Ports".to_string(), ports.join(", "));
             }
             let gpu = self.gpu_metrics.read();
-            storage_summary.insert("System GPU Engine".to_string(), format!("{} ({:.1}% Util, {:.1} GB Dedicated VRAM)", self.gpu_name, gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
+            storage_summary.insert("System GPU Engine".to_string(), format!("{} ({:.1}% Util, {:.2} GB GPU memory in use)", self.details.primary_gpu_name().unwrap_or_else(|| self.gpu_name.clone()), gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
 
             #[cfg(windows)]
             let (_proc_count, thread_count, handle_count, _commit) = get_os_performance_info()
@@ -1838,6 +2024,9 @@ impl TelemetryEngine {
             parent_pid,
             parent_name,
             children,
+            #[cfg(windows)]
+            threads_count: count_threads_by_pid().get(&target_pid).copied().unwrap_or(1) as usize,
+            #[cfg(not(windows))]
             threads_count: proc.tasks().map(|t| t.len()).unwrap_or(1),
             handles_count,
             is_foreground: is_fg,
@@ -1884,6 +2073,15 @@ impl TelemetryEngine {
         let mut cached_fg_pid: Option<u32> = None;
         let mut sys_times_window: VecDeque<(u64, u64, u64)> = VecDeque::with_capacity(12);
         let mut cached_os_cpu: (f32, f32, f32) = (0.0, 0.0, 0.0); // (total, user, kernel)
+        let mut cached_tree_private_ws: HashMap<u32, u64> = HashMap::new();
+        let mut cached_tree_fault_rate: HashMap<u32, u32> = HashMap::new();
+        let mut prev_tree_faults: HashMap<u32, (Instant, u64)> = HashMap::new();
+        let mut cached_tree_cpu: HashMap<u32, (f32, f32, f32)> = HashMap::new(); // (total, user, kernel)
+        let mut cached_tree_io: HashMap<u32, (u64, u64)> = HashMap::new(); // (read B/s, write B/s)
+        let mut prev_pid_io: HashMap<u32, (u64, u64)> = HashMap::new();
+        let mut prev_io_time: Option<Instant> = None;
+        #[cfg(windows)]
+        let mut cpu_tracker = ProcCpuTracker::default();
 
         loop {
             interval.tick().await;
@@ -1925,6 +2123,8 @@ impl TelemetryEngine {
             let should_refresh_tree = has_process_targets && (sample_counter % 30 == 1 || target_pids.iter().any(|&p| p > 0 && !cached_tree_pids.contains_key(&p)));
             if should_refresh_tree {
                 let sys = self.sys.read();
+                #[cfg(windows)]
+                let thread_map = count_threads_by_pid();
                 for &target_pid in &target_pids {
                     if target_pid > 0 {
                         let tree = Self::collect_process_tree_pids(&sys, target_pid);
@@ -1932,10 +2132,13 @@ impl TelemetryEngine {
                         let mut threads = 0;
                         for &p in &tree {
                             handles += self.get_process_handle_count(p);
-                            if let Some(proc) = sys.process(Pid::from_u32(p)) {
-                                threads += proc.tasks().map(|t| t.len() as u32).unwrap_or(1);
-                            } else {
-                                threads += 1;
+                            #[cfg(windows)]
+                            {
+                                threads += thread_map.get(&p).copied().unwrap_or(1);
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                threads += sys.process(Pid::from_u32(p)).and_then(|proc| proc.tasks().map(|t| t.len() as u32)).unwrap_or(1);
                             }
                         }
                         cached_tree_handles.insert(target_pid, handles);
@@ -1945,15 +2148,46 @@ impl TelemetryEngine {
                 }
             }
 
-            // Update process commit memory charge every 10 samples
+            // Update tree commit charge, private working set and page-fault rate every 10 samples (or on first sight of a target)
+            #[cfg(windows)]
+            if has_process_targets
+                && (sample_counter % 10 == 1 || target_pids.iter().any(|&p| p > 0 && !cached_tree_private_ws.contains_key(&p)))
+            {
+                let now = Instant::now();
+                for &target_pid in &target_pids {
+                    if target_pid == 0 {
+                        continue;
+                    }
+                    let members: Vec<u32> = cached_tree_pids
+                        .get(&target_pid)
+                        .map(|t| t.iter().copied().collect())
+                        .unwrap_or_else(|| vec![target_pid]);
+                    let (mut commit, mut private_ws, mut faults) = (0u64, 0u64, 0u64);
+                    for p in members {
+                        if let Some(d) = get_process_memory_detail(p) {
+                            commit += d.commit;
+                            private_ws += d.private_ws;
+                            faults += d.page_faults;
+                        }
+                    }
+                    if let Some(&(t0, f0)) = prev_tree_faults.get(&target_pid) {
+                        let dt = now.duration_since(t0).as_secs_f64();
+                        if dt >= 0.5 {
+                            cached_tree_fault_rate.insert(target_pid, (faults.saturating_sub(f0) as f64 / dt) as u32);
+                            prev_tree_faults.insert(target_pid, (now, faults));
+                        }
+                    } else {
+                        prev_tree_faults.insert(target_pid, (now, faults));
+                    }
+                    cached_tree_commit.insert(target_pid, commit);
+                    cached_tree_private_ws.insert(target_pid, private_ws);
+                }
+            }
+            #[cfg(not(windows))]
             if has_process_targets && sample_counter % 10 == 1 {
                 for &target_pid in &target_pids {
                     if target_pid > 0 {
-                        #[cfg(windows)]
-                        let c = get_process_commit_bytes(target_pid);
-                        #[cfg(not(windows))]
-                        let c = 0;
-                        cached_tree_commit.insert(target_pid, c);
+                        cached_tree_commit.insert(target_pid, 0);
                     }
                 }
             }
@@ -1999,6 +2233,61 @@ impl TelemetryEngine {
                 }
             }
 
+            // Per-process CPU (user/kernel) from real kernel/user time deltas, Task Manager style
+            #[cfg(windows)]
+            if has_process_targets && should_refresh_procs {
+                let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
+                let uniq: HashSet<u32> = all_pids_to_refresh.iter().map(|p| p.as_u32()).collect();
+                let uniq: Vec<u32> = uniq.into_iter().collect();
+                let per_pid = cpu_tracker.update(&uniq, cores);
+                for &t in &target_pids {
+                    if t == 0 {
+                        continue;
+                    }
+                    let (mut u, mut k) = (0.0f32, 0.0f32);
+                    let members: Vec<u32> = cached_tree_pids.get(&t).map(|s| s.iter().copied().collect()).unwrap_or_else(|| vec![t]);
+                    for p in members {
+                        if let Some(&(pu, pk)) = per_pid.get(&p) {
+                            u += pu;
+                            k += pk;
+                        }
+                    }
+                    cached_tree_cpu.insert(t, ((u + k).min(100.0), u, k));
+                }
+            }
+
+            // Per-second disk I/O of each target tree from cumulative counters (new children contribute from their next sample)
+            if has_process_targets && should_refresh_mem {
+                let now = Instant::now();
+                let dt = prev_io_time.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+                let sys_r = self.sys.read();
+                let mut cur_pid_io: HashMap<u32, (u64, u64)> = HashMap::new();
+                for &t in &target_pids {
+                    if t == 0 {
+                        continue;
+                    }
+                    let (mut r, mut w) = (0u64, 0u64);
+                    let members: Vec<u32> = cached_tree_pids.get(&t).map(|s| s.iter().copied().collect()).unwrap_or_else(|| vec![t]);
+                    for p in members {
+                        if let Some(pr) = sys_r.process(Pid::from_u32(p)) {
+                            let d = pr.disk_usage();
+                            cur_pid_io.insert(p, (d.total_read_bytes, d.total_written_bytes));
+                            if dt >= 0.5 {
+                                if let Some(&(r0, w0)) = prev_pid_io.get(&p) {
+                                    r += d.total_read_bytes.saturating_sub(r0);
+                                    w += d.total_written_bytes.saturating_sub(w0);
+                                }
+                            }
+                        }
+                    }
+                    if dt >= 0.5 {
+                        cached_tree_io.insert(t, ((r as f64 / dt) as u64, (w as f64 / dt) as u64));
+                    }
+                }
+                prev_pid_io = cur_pid_io;
+                prev_io_time = Some(now);
+            }
+
             // Compute smooth 1-second rolling OS CPU (Total, User, Kernel) every 100ms using GetSystemTimes (~0.5us)
             // Eliminates 500ms staircase steps and aligns with Task Manager's 1s sampling window.
             #[cfg(windows)]
@@ -2029,6 +2318,7 @@ impl TelemetryEngine {
 
             let sys = self.sys.read();
             let now_ms = start_instant.elapsed().as_millis() as i64;
+            #[cfg(not(windows))]
             let num_cpus = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(1) as f32;
@@ -2046,8 +2336,8 @@ impl TelemetryEngine {
                     let mut cur_totals = NetworkTotals::default();
                     let mut cur_per_iface: HashMap<String, (u64, u64)> = HashMap::new();
                     for (iface, data) in net_guard.iter() {
-                        let rx = data.received();
-                        let tx = data.transmitted();
+                        let rx = data.total_received();
+                        let tx = data.total_transmitted();
                         cur_per_iface.insert(iface.clone(), (rx, tx));
                         let kind = classify_interface(iface);
                         cur_totals.total_rx += rx;
@@ -2172,24 +2462,31 @@ impl TelemetryEngine {
                         set
                     });
 
+                    #[cfg(not(windows))]
                     let mut total_cpu: f32 = 0.0;
                     let mut total_rss: u64 = 0;
-                    let mut total_disk_read: u64 = 0;
-                    let mut total_disk_write: u64 = 0;
                     let mut is_tree_foreground = false;
 
                     for p in &tree_pids {
                         if let Some(proc) = sys.process(Pid::from_u32(*p)) {
-                            total_cpu += proc.cpu_usage();
+                            #[cfg(not(windows))]
+                            {
+                                total_cpu += proc.cpu_usage();
+                            }
                             total_rss += proc.memory();
-                            total_disk_read += proc.disk_usage().read_bytes;
-                            total_disk_write += proc.disk_usage().written_bytes;
 
                             if fg_pid.map(|fg| fg == *p).unwrap_or(false) {
                                  is_tree_foreground = true;
                             }
                         }
                     }
+                    // Private working set matches the Task Manager Memory column; sysinfo working set is the fallback
+                    let private_ws = cached_tree_private_ws.get(&target_pid).copied().unwrap_or(0);
+                    if private_ws > 0 {
+                        total_rss = private_ws;
+                    }
+                    let (total_disk_read, total_disk_write) = cached_tree_io.get(&target_pid).copied().unwrap_or((0, 0));
+                    let fault_rate = cached_tree_fault_rate.get(&target_pid).copied().unwrap_or(0);
 
                     let self_rss = sys.process(Pid::from_u32(target_pid)).map(|p| p.memory()).unwrap_or(0);
                     let tree_proc_count = tree_pids.len() as u32;
@@ -2198,7 +2495,13 @@ impl TelemetryEngine {
                     let commit_cached = *cached_tree_commit.get(&target_pid).unwrap_or(&0);
                     let total_commit = if commit_cached > 0 { commit_cached } else { total_rss };
 
-                    let normalized_cpu = (total_cpu / num_cpus).min(100.0);
+                    #[cfg(windows)]
+                    let (normalized_cpu, cpu_usr, cpu_krn) = cached_tree_cpu.get(&target_pid).copied().unwrap_or((0.0, 0.0, 0.0));
+                    #[cfg(not(windows))]
+                    let (normalized_cpu, cpu_usr, cpu_krn) = {
+                        let n = (total_cpu / num_cpus).min(100.0);
+                        (n, n * 0.85, n * 0.15)
+                    };
                     let total_handles = *cached_tree_handles.get(&target_pid).unwrap_or(&0);
 
                     TelemetrySample {
@@ -2207,12 +2510,12 @@ impl TelemetryEngine {
                         timestamp_ms: now_ms,
                         pid: target_pid,
                         is_foreground: is_tree_foreground,
-                        cpu_user_pct: (normalized_cpu * 0.85).max(0.0),
-                        cpu_kernel_pct: (normalized_cpu * 0.15).max(0.0),
+                        cpu_user_pct: cpu_usr.max(0.0),
+                        cpu_kernel_pct: cpu_krn.max(0.0),
                         cpu_total_pct: normalized_cpu,
                         memory_rss_bytes: total_rss,
                         memory_vsz_bytes: total_commit,
-                        page_faults_per_sec: 0,
+                        page_faults_per_sec: fault_rate,
                         disk_read_bytes_sec: total_disk_read,
                         disk_write_bytes_sec: total_disk_write,
                         net_recv_bytes_sec: net_rates.total_rx,
@@ -2667,6 +2970,32 @@ mod tests {
             assert!(user >= 0.0 && user <= total + 0.1);
             assert!(kernel >= 0.0 && kernel <= total + 0.1);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_process_snapshot_layout_matches_win32_apis() {
+        let me = std::process::id();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawned_threads: Vec<_> = (0..6)
+            .map(|_| {
+                let st = stop.clone();
+                std::thread::spawn(move || while !st.load(std::sync::atomic::Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(10)) })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        let snap = snapshot_processes();
+        let s = snap.get(&me).copied().expect("own process must be in the snapshot");
+        let direct = get_process_memory_detail(me).expect("own process memory detail");
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for h in spawned_threads {
+            let _ = h.join();
+        }
+        assert!(s.threads >= 7, "6 live helper threads plus the test thread must be counted, got {}", s.threads);
+        const MB4: u64 = 4 * 1024 * 1024;
+        assert!(s.private_ws.abs_diff(direct.private_ws) < MB4, "private WS snapshot={} direct={}", s.private_ws, direct.private_ws);
+        assert!(s.commit.abs_diff(direct.commit) < 2 * MB4, "commit snapshot={} direct={}", s.commit, direct.commit);
+        assert!(snap.len() > 20);
     }
 
     #[test]

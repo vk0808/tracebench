@@ -198,7 +198,7 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                 </th>
                 <th className="py-3 px-4">
                   <button onClick={() => handleSort('mem')} className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer">
-                    Memory RSS {renderSortIcon('mem')}
+                    Memory (Private WS) {renderSortIcon('mem')}
                   </button>
                 </th>
                 <th className="py-3 px-4">

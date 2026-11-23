@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { BenchmarkSession, HardwareSystemInfo, ProcessInfo, TelemetrySample } from '../types';
 import { MetricCard } from './MetricCard';
+import { SystemDetailsPanel } from './SystemDetailsPanel';
 import { AppIcon } from './AppIcon';
 import {
   formatBytes,
@@ -586,7 +587,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           </div>
           <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center justify-between gap-1 truncate">
             {selectedPid !== 0 && activeSample?.tree_process_count && activeSample.tree_process_count > 1 ? (
-              <span className="text-indigo-500 dark:text-indigo-400 font-semibold" title="Combined tree Working Set across all family processes">
+              <span className="text-indigo-500 dark:text-indigo-400 font-semibold" title="Combined tree private working set across all family processes">
                 Aggregated Tree: {formatBytes(activeSample.memory_rss_bytes)} ({activeSample.tree_process_count} procs)
               </span>
             ) : (
@@ -772,7 +773,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
 
         {/* 2. Memory Footprint */}
         <MetricCard
-          title={selectedPid === 0 ? 'Total System RAM Allocation' : `${currentTargetName} Working Set RSS`}
+          title={selectedPid === 0 ? 'Total System RAM Allocation' : `${currentTargetName} Private Working Set`}
           labels={labels}
           currentValue={
             activeSample
@@ -1063,7 +1064,7 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           labels={labels}
           currentValue={
             activeSample
-              ? `${formatCpu(activeSample.gpu_util_pct || 0)} Core | ${formatBytes(activeSample.gpu_mem_bytes || 0)} VRAM`
+              ? `${formatCpu(activeSample.gpu_util_pct || 0)} Core | ${formatBytes(activeSample.gpu_mem_bytes || 0)} GPU Mem`
               : '0.0%'
           }
           unit="percent"
@@ -1102,6 +1103,8 @@ export const LiveTelemetryView: React.FC<LiveTelemetryViewProps> = ({
           isDarkTheme={isDarkTheme}
         />
       </div>
+
+      {selectedPid === 0 && <SystemDetailsPanel isActive={isActive} />}
 
       {/* Per-Adapter Network & Virtual Driver Breakdown Table */}
       {hardwareInfo?.network_interfaces && hardwareInfo.network_interfaces.length > 0 && (

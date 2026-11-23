@@ -29,7 +29,9 @@ Write-Host "=================================================================" -
 # Ensure engine is monitoring PID 0
 Invoke-RestMethod -Uri "$BaseUrl/api/monitor/select" -Method Post -ContentType "application/json" -Body '{"pid":0}' | Out-Null
 
-$tbProc = Get-Process -Name "tracebench_backend" -ErrorAction Stop
+$port = ([uri]$BaseUrl).Port
+$ownerPid = (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop | Select-Object -First 1).OwningProcess
+$tbProc = Get-Process -Id $ownerPid -ErrorAction Stop
 $cores = [Environment]::ProcessorCount
 $startCpu = $tbProc.CPU
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -43,11 +45,11 @@ Write-Host "`nCollecting ${DurationSeconds}s sustained samples (TraceBench vs Wi
 
 for ($i = 1; $i -le $DurationSeconds; $i++) {
     # Windows Task Manager equivalent OS % Processor Time + OS RAM
-    $winCpu = (Get-Counter '\Processor(_Total)\% Processor Time').CounterSamples[0].CookedValue
+    $winCpu = [math]::Min(100.0, (Get-Counter '\Processor Information(_Total)\% Processor Utility').CounterSamples[0].CookedValue)
     $winOsCpuSamples += [double]$winCpu
 
     $tbProc.Refresh()
-    $winMemSamples += [double]($tbProc.WorkingSet64)
+    $winMemSamples += [double](Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($tbProc.Id)").WorkingSetPrivate
 
     $hist = Invoke-RestMethod -Uri "$BaseUrl/api/telemetry/history?pids=0" -Method Get
     $arr = $hist.'0'
@@ -71,6 +73,23 @@ $tbProc.Refresh()
 $endCpu = $tbProc.CPU
 $sustainedBackendCpuPct = (($endCpu - $startCpu) / $sw.Elapsed.TotalSeconds / $cores) * 100.0
 
+# Worst-case burst: process stack inspection of the largest running executables (SHA-256 hashing)
+$procList = (Invoke-RestMethod -Uri "$BaseUrl/api/processes" -Method Get).processes
+$heavy = $procList | Where-Object { $_.executable_path } | Sort-Object executable_path -Unique |
+    ForEach-Object { $f = Get-Item -LiteralPath $_.executable_path -ErrorAction SilentlyContinue; if ($f) { [pscustomobject]@{ Pid = $_.pid; Size = $f.Length } } } |
+    Sort-Object Size -Descending | Select-Object -First 3
+$burstPeakPct = 0.0
+foreach ($rep in 1..2) {
+    foreach ($h in $heavy) {
+        $tbProc.Refresh(); $c0 = $tbProc.TotalProcessorTime.TotalSeconds
+        $t0 = [System.Diagnostics.Stopwatch]::StartNew()
+        Invoke-RestMethod -Uri "$BaseUrl/api/process/$($h.Pid)/stack" -Method Get | Out-Null
+        $t0.Stop(); $tbProc.Refresh()
+        $pct = (($tbProc.TotalProcessorTime.TotalSeconds - $c0) / [math]::Max($t0.Elapsed.TotalSeconds, 0.05) / $cores) * 100.0
+        if ($rep -eq 2 -and $pct -gt $burstPeakPct) { $burstPeakPct = $pct }
+    }
+}
+
 $avgWinOs = ($winOsCpuSamples | Measure-Object -Average).Average
 $avgTbOs = ($tbOsCpuSamples | Measure-Object -Average).Average
 $osCpuDelta = [math]::Abs($avgWinOs - $avgTbOs)
@@ -79,10 +98,52 @@ $avgWinMemMb = (($winMemSamples | Measure-Object -Average).Average) / 1MB
 $avgTbMemMb = (($tbMemSamples | Measure-Object -Average).Average) / 1MB
 $memDeltaMb = [math]::Abs($avgWinMemMb - $avgTbMemMb)
 
+# Per-process parity on a leaf process (no children, so the monitored tree equals the process itself)
+$leaf = $procList | Where-Object { $_.children_pids.Count -eq 0 -and $_.pid -ne 0 -and $_.pid -ne $tbProc.Id } | Sort-Object cpu_usage -Descending | Select-Object -First 1
+$procThreadOk = $false; $procMemOk = $false; $procDetail = "no leaf process found"
+if ($leaf) {
+    Invoke-RestMethod -Uri "$BaseUrl/api/monitor/select" -Method Post -ContentType "application/json" -Body (@{ pid = $leaf.pid } | ConvertTo-Json) | Out-Null
+    Start-Sleep -Seconds 4
+    $lp = Get-Process -Id $leaf.pid -ErrorAction SilentlyContinue
+    $gtSamples = @(); $tbSamples = @(); $last = $null
+    foreach ($k in 1..5) {
+        $perf = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($leaf.pid)"
+        $ls = (Invoke-RestMethod -Uri "$BaseUrl/api/telemetry/history?pids=$($leaf.pid)" -Method Get).("$($leaf.pid)")
+        $last = $ls[$ls.Count - 1]
+        if ($perf -and $last) { $gtSamples += $perf.WorkingSetPrivate / 1MB; $tbSamples += $last.memory_rss_bytes / 1MB }
+        Start-Sleep -Milliseconds 1000
+    }
+    if ($lp -and $last -and $gtSamples.Count -gt 0) {
+        $lp.Refresh()
+        $procThreadOk = ([math]::Abs($lp.Threads.Count - $last.thread_count) -le 2)
+        $gtMb = ($gtSamples | Sort-Object)[[int]($gtSamples.Count / 2)]; $tbMb = ($tbSamples | Sort-Object)[[int]($tbSamples.Count / 2)]
+        $procMemOk = ([math]::Abs($gtMb - $tbMb) -le [math]::Max(10.0, $gtMb * 0.05))
+        $procDetail = "$($leaf.name) PID $($leaf.pid): threads OS=$($lp.Threads.Count) TB=$($last.thread_count); median private WS OS=$([math]::Round($gtMb,1))MB TB=$([math]::Round($tbMb,1))MB"
+    }
+    Invoke-RestMethod -Uri "$BaseUrl/api/monitor/select" -Method Post -ContentType "application/json" -Body '{"pid":0}' | Out-Null
+}
+
+# System details endpoint (Task Manager style panels)
+Start-Sleep -Seconds 3
+$det = Invoke-RestMethod -Uri "$BaseUrl/api/system/details" -Method Get
+$visibleRam = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+$detCpuOk = ($det.cpu.logical_processors -eq $cores) -and ($det.cpu.base_speed_mhz -gt 500) -and ($det.cpu.speed_mhz -gt 100) -and ($det.cpu.uptime_secs -gt 0)
+$detMemOk = ([math]::Abs($det.memory.total_bytes - $visibleRam) / $visibleRam -lt 0.01) -and ($det.memory.in_use_bytes -gt 0) -and ($det.memory.committed_bytes -gt 0)
+$pdhDisks = @((Get-Counter '\PhysicalDisk(*)\% Idle Time').CounterSamples | Where-Object { $_.InstanceName -ne '_total' }).Count
+$detDiskOk = ($det.disks.Count -eq $pdhDisks)
+$detGpuOk = ($det.gpus.Count -ge 1) -and ($det.gpus[0].shared_total_bytes -gt 0)
+
 Write-Host "`n[Parity & Sustained Overhead Assertions]" -ForegroundColor Yellow
 Assert-Test "Sustained ${DurationSeconds}-sample TraceBench backend CPU < 0.5%" ($sustainedBackendCpuPct -lt 0.5) ("Sustained avg over $([math]::Round($sw.Elapsed.TotalSeconds,1))s: $([math]::Round($sustainedBackendCpuPct, 3))% (Limit: 0.5%)")
-Assert-Test "OS Total CPU matches Windows Task Manager counter (delta <= 12%)" ($osCpuDelta -le 12.0) ("WinOS Avg=$([math]::Round($avgWinOs,1))% vs TraceBench Avg=$([math]::Round($avgTbOs,1))% (Delta=$([math]::Round($osCpuDelta,1))%)")
-Assert-Test "Process Working Set RSS matches Windows Task Manager (delta <= 5 MB)" ($memDeltaMb -le 5.0) ("Win WorkingSet=$([math]::Round($avgWinMemMb,1))MB vs TraceBench RSS=$([math]::Round($avgTbMemMb,1))MB")
+Assert-Test "Repeat process stack inspection (cached SHA-256) stays < 5% of machine CPU" ($burstPeakPct -lt 5.0) ("Peak repeat-call burst: $([math]::Round($burstPeakPct, 2))% (Limit: 5%)")
+Assert-Test "OS Total CPU matches Windows Task Manager Processor Utility (delta <= 10%)" ($osCpuDelta -le 10.0) ("WinOS Avg=$([math]::Round($avgWinOs,1))% vs TraceBench Avg=$([math]::Round($avgTbOs,1))% (Delta=$([math]::Round($osCpuDelta,1))%)")
+Assert-Test "Process private working set matches Task Manager Memory column (delta <= 5 MB)" ($memDeltaMb -le 5.0) ("Win PrivateWS=$([math]::Round($avgWinMemMb,1))MB vs TraceBench=$([math]::Round($avgTbMemMb,1))MB")
+Assert-Test "Per-process thread count matches the OS (delta <= 2)" $procThreadOk $procDetail
+Assert-Test "Per-process memory is private working set (within 5% or 10 MB)" $procMemOk $procDetail
+Assert-Test "System details: CPU speed/base/logical processors/uptime populated" $detCpuOk ("logical=$($det.cpu.logical_processors) base=$($det.cpu.base_speed_mhz)MHz speed=$([math]::Round($det.cpu.speed_mhz))MHz uptime=$($det.cpu.uptime_secs)s")
+Assert-Test "System details: memory totals match the OS" $detMemOk ("total=$([math]::Round($det.memory.total_bytes/1GB,2))GB in-use=$([math]::Round($det.memory.in_use_bytes/1GB,2))GB committed=$([math]::Round($det.memory.committed_bytes/1GB,1))GB")
+Assert-Test "System details: one disk entry per physical disk counter instance" $detDiskOk ("details=$($det.disks.Count) pdh=$pdhDisks")
+Assert-Test "System details: GPU adapter reported with memory totals" $detGpuOk ("gpus=$($det.gpus.Count) util=$([math]::Round($det.gpus[0].utilization_pct,1))%")
 
 Write-Host "`n=================================================================" -ForegroundColor Cyan
 Write-Host "  Total Tests: $($PassCount + $FailCount) | Passed: $PassCount | Failed: $FailCount" -ForegroundColor Cyan

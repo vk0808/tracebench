@@ -185,3 +185,103 @@ export interface HardwareSystemInfo {
   network_interfaces: NetworkInterfaceInfo[];
   gpu_adapters: GpuAdapterInfo[];
 }
+
+export interface CpuDetails {
+  name: string;
+  utilization_pct: number;
+  speed_mhz: number;
+  base_speed_mhz: number;
+  sockets: number;
+  cores: number;
+  logical_processors: number;
+  virtualization: boolean | null;
+  l1_cache_kb: number;
+  l2_cache_kb: number;
+  l3_cache_kb: number;
+  processes: number;
+  threads: number;
+  handles: number;
+  uptime_secs: number;
+}
+
+export interface MemoryDetails {
+  total_bytes: number;
+  in_use_bytes: number;
+  available_bytes: number;
+  committed_bytes: number;
+  commit_limit_bytes: number;
+  cached_bytes: number;
+  paged_pool_bytes: number;
+  nonpaged_pool_bytes: number;
+  standby_bytes: number;
+  modified_bytes: number;
+  free_bytes: number;
+  hardware_reserved_bytes: number;
+  speed_mhz: number;
+  slots_used: number;
+  slots_total: number;
+  form_factor: string;
+  memory_type: string;
+}
+
+export interface DiskDetails {
+  id: string;
+  label: string;
+  model: string;
+  media_type: string;
+  bus_type: string;
+  drive_letters: string[];
+  capacity_bytes: number;
+  formatted_bytes: number;
+  is_system_disk: boolean;
+  has_page_file: boolean;
+  active_time_pct: number;
+  avg_response_ms: number;
+  read_bytes_sec: number;
+  write_bytes_sec: number;
+}
+
+export interface NetworkDetails {
+  name: string;
+  description: string;
+  adapter_type: string;
+  connected: boolean;
+  link_speed_bps: number;
+  ipv4: string[];
+  ipv6: string[];
+  mac_address: string;
+  ssid: string | null;
+  signal_pct: number | null;
+  send_bytes_sec: number;
+  recv_bytes_sec: number;
+  total_sent_bytes: number;
+  total_received_bytes: number;
+}
+
+export interface GpuEngineUtil {
+  name: string;
+  pct: number;
+}
+
+export interface GpuDetails {
+  id: string;
+  name: string;
+  utilization_pct: number;
+  engines: GpuEngineUtil[];
+  dedicated_used_bytes: number;
+  shared_used_bytes: number;
+  dedicated_total_bytes: number;
+  shared_total_bytes: number;
+  driver_version: string;
+  driver_date: string;
+  physical_location: string;
+}
+
+export interface SystemDetails {
+  static_ready: boolean;
+  cpu: CpuDetails;
+  memory: MemoryDetails;
+  disks: DiskDetails[];
+  networks: NetworkDetails[];
+  gpus: GpuDetails[];
+}

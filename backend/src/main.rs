@@ -1,5 +1,6 @@
 mod comparison;
 mod db;
+mod details;
 mod models;
 mod routes;
 mod telemetry;
@@ -39,13 +40,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = create_router(engine).layer(cors);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], 4820));
+    let port: u16 = std::env::var("TRACEBENCH_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4820);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
     println!("[HTTP/WS] Server listening on http://{}", addr);
 
     let args: Vec<String> = std::env::args().collect();
     let no_open = args.iter().any(|a| a == "--no-open" || a == "-n");
     if !no_open {
-        let url = "http://127.0.0.1:4820";
+        let url = format!("http://127.0.0.1:{}", port);
+        let url = url.as_str();
         #[cfg(windows)]
         {
             let _ = std::process::Command::new("cmd")
