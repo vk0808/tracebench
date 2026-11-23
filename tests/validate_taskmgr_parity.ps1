@@ -29,6 +29,10 @@ Write-Host "=================================================================" -
 # Ensure engine is monitoring PID 0
 Invoke-RestMethod -Uri "$BaseUrl/api/monitor/select" -Method Post -ContentType "application/json" -Body '{"pid":0}' | Out-Null
 
+$wsUrl = ($BaseUrl -replace '^http', 'ws') + '/ws'
+$wsClient = New-Object System.Net.WebSockets.ClientWebSocket
+$wsClient.ConnectAsync([uri]$wsUrl, [Threading.CancellationToken]::None).Wait()
+Start-Sleep -Seconds 3
 $port = ([uri]$BaseUrl).Port
 $ownerPid = (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop | Select-Object -First 1).OwningProcess
 $tbProc = Get-Process -Id $ownerPid -ErrorAction Stop
@@ -78,17 +82,16 @@ $procList = (Invoke-RestMethod -Uri "$BaseUrl/api/processes" -Method Get).proces
 $heavy = $procList | Where-Object { $_.executable_path } | Sort-Object executable_path -Unique |
     ForEach-Object { $f = Get-Item -LiteralPath $_.executable_path -ErrorAction SilentlyContinue; if ($f) { [pscustomobject]@{ Pid = $_.pid; Size = $f.Length } } } |
     Sort-Object Size -Descending | Select-Object -First 3
-$burstPeakPct = 0.0
+$repeatCalls = 0; $repeatCpuMs = 0.0
 foreach ($rep in 1..2) {
     foreach ($h in $heavy) {
-        $tbProc.Refresh(); $c0 = $tbProc.TotalProcessorTime.TotalSeconds
-        $t0 = [System.Diagnostics.Stopwatch]::StartNew()
+        $tbProc.Refresh(); $c0 = $tbProc.TotalProcessorTime.TotalMilliseconds
         Invoke-RestMethod -Uri "$BaseUrl/api/process/$($h.Pid)/stack" -Method Get | Out-Null
-        $t0.Stop(); $tbProc.Refresh()
-        $pct = (($tbProc.TotalProcessorTime.TotalSeconds - $c0) / [math]::Max($t0.Elapsed.TotalSeconds, 0.05) / $cores) * 100.0
-        if ($rep -eq 2 -and $pct -gt $burstPeakPct) { $burstPeakPct = $pct }
+        $tbProc.Refresh()
+        if ($rep -eq 2) { $repeatCalls++; $repeatCpuMs += ($tbProc.TotalProcessorTime.TotalMilliseconds - $c0) }
     }
 }
+$avgRepeatCpuMs = if ($repeatCalls -gt 0) { $repeatCpuMs / $repeatCalls } else { 0 }
 
 $avgWinOs = ($winOsCpuSamples | Measure-Object -Average).Average
 $avgTbOs = ($tbOsCpuSamples | Measure-Object -Average).Average
@@ -97,31 +100,34 @@ $osCpuDelta = [math]::Abs($avgWinOs - $avgTbOs)
 $avgWinMemMb = (($winMemSamples | Measure-Object -Average).Average) / 1MB
 $avgTbMemMb = (($tbMemSamples | Measure-Object -Average).Average) / 1MB
 $memDeltaMb = [math]::Abs($avgWinMemMb - $avgTbMemMb)
+$haveSamples = ($winOsCpuSamples.Count -gt 0) -and ($tbOsCpuSamples.Count -gt 0) -and ($winMemSamples.Count -gt 0) -and ($tbMemSamples.Count -gt 0)
 
 # Per-process parity on a leaf process (no children, so the monitored tree equals the process itself)
-$leaf = $procList | Where-Object { $_.children_pids.Count -eq 0 -and $_.pid -ne 0 -and $_.pid -ne $tbProc.Id } | Sort-Object cpu_usage -Descending | Select-Object -First 1
-$procThreadOk = $false; $procMemOk = $false; $procDetail = "no leaf process found"
-if ($leaf) {
+$leafCandidates = @($procList | Where-Object { $_.children_pids.Count -eq 0 -and $_.pid -ne 0 -and $_.pid -ne $tbProc.Id } | Sort-Object cpu_usage -Descending | Select-Object -First 6)
+$procThreadOk = $false; $procMemOk = $false; $procDetail = "no stable single-process leaf found among top candidates"
+foreach ($leaf in $leafCandidates) {
     Invoke-RestMethod -Uri "$BaseUrl/api/monitor/select" -Method Post -ContentType "application/json" -Body (@{ pid = $leaf.pid } | ConvertTo-Json) | Out-Null
     Start-Sleep -Seconds 4
     $lp = Get-Process -Id $leaf.pid -ErrorAction SilentlyContinue
-    $gtSamples = @(); $tbSamples = @(); $last = $null
+    if (-not $lp) { continue }
+    $gtSamples = @(); $tbSamples = @(); $last = $null; $stable = $true
     foreach ($k in 1..5) {
         $perf = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($leaf.pid)"
         $ls = (Invoke-RestMethod -Uri "$BaseUrl/api/telemetry/history?pids=$($leaf.pid)" -Method Get).("$($leaf.pid)")
         $last = $ls[$ls.Count - 1]
-        if ($perf -and $last) { $gtSamples += $perf.WorkingSetPrivate / 1MB; $tbSamples += $last.memory_rss_bytes / 1MB }
+        if ($last.tree_process_count -ne 1) { $stable = $false; break }
+        if ($perf) { $gtSamples += $perf.WorkingSetPrivate / 1MB; $tbSamples += $last.memory_rss_bytes / 1MB }
         Start-Sleep -Milliseconds 1000
     }
-    if ($lp -and $last -and $gtSamples.Count -gt 0) {
-        $lp.Refresh()
-        $procThreadOk = ([math]::Abs($lp.Threads.Count - $last.thread_count) -le 2)
-        $gtMb = ($gtSamples | Sort-Object)[[int]($gtSamples.Count / 2)]; $tbMb = ($tbSamples | Sort-Object)[[int]($tbSamples.Count / 2)]
-        $procMemOk = ([math]::Abs($gtMb - $tbMb) -le [math]::Max(10.0, $gtMb * 0.05))
-        $procDetail = "$($leaf.name) PID $($leaf.pid): threads OS=$($lp.Threads.Count) TB=$($last.thread_count); median private WS OS=$([math]::Round($gtMb,1))MB TB=$([math]::Round($tbMb,1))MB"
-    }
-    Invoke-RestMethod -Uri "$BaseUrl/api/monitor/select" -Method Post -ContentType "application/json" -Body '{"pid":0}' | Out-Null
+    if (-not $stable -or $gtSamples.Count -eq 0) { continue }
+    $lp.Refresh()
+    $procThreadOk = ([math]::Abs($lp.Threads.Count - $last.thread_count) -le 2)
+    $gtMb = ($gtSamples | Sort-Object)[[int]($gtSamples.Count / 2)]; $tbMb = ($tbSamples | Sort-Object)[[int]($tbSamples.Count / 2)]
+    $procMemOk = ([math]::Abs($gtMb - $tbMb) -le [math]::Max(10.0, $gtMb * 0.05))
+    $procDetail = "$($leaf.name) PID $($leaf.pid): threads OS=$($lp.Threads.Count) TB=$($last.thread_count); median private WS OS=$([math]::Round($gtMb,1))MB TB=$([math]::Round($tbMb,1))MB"
+    break
 }
+Invoke-RestMethod -Uri "$BaseUrl/api/monitor/select" -Method Post -ContentType "application/json" -Body '{"pid":0}' | Out-Null
 
 # System details endpoint (Task Manager style panels)
 Start-Sleep -Seconds 3
@@ -135,7 +141,8 @@ $detGpuOk = ($det.gpus.Count -ge 1) -and ($det.gpus[0].shared_total_bytes -gt 0)
 
 Write-Host "`n[Parity & Sustained Overhead Assertions]" -ForegroundColor Yellow
 Assert-Test "Sustained ${DurationSeconds}-sample TraceBench backend CPU < 0.5%" ($sustainedBackendCpuPct -lt 0.5) ("Sustained avg over $([math]::Round($sw.Elapsed.TotalSeconds,1))s: $([math]::Round($sustainedBackendCpuPct, 3))% (Limit: 0.5%)")
-Assert-Test "Repeat process stack inspection (cached SHA-256) stays < 5% of machine CPU" ($burstPeakPct -lt 5.0) ("Peak repeat-call burst: $([math]::Round($burstPeakPct, 2))% (Limit: 5%)")
+Assert-Test "Repeat process stack inspection (cached SHA-256) costs < 100 ms CPU per call" ($avgRepeatCpuMs -lt 100.0) ("Average CPU per repeat call: $([math]::Round($avgRepeatCpuMs, 1)) ms over $repeatCalls calls (Limit: 100 ms)")
+Assert-Test "Parity samples were collected from both sides" $haveSamples ("win cpu=$($winOsCpuSamples.Count) tb cpu=$($tbOsCpuSamples.Count) win mem=$($winMemSamples.Count) tb mem=$($tbMemSamples.Count)")
 Assert-Test "OS Total CPU matches Windows Task Manager Processor Utility (delta <= 10%)" ($osCpuDelta -le 10.0) ("WinOS Avg=$([math]::Round($avgWinOs,1))% vs TraceBench Avg=$([math]::Round($avgTbOs,1))% (Delta=$([math]::Round($osCpuDelta,1))%)")
 Assert-Test "Process private working set matches Task Manager Memory column (delta <= 5 MB)" ($memDeltaMb -le 5.0) ("Win PrivateWS=$([math]::Round($avgWinMemMb,1))MB vs TraceBench=$([math]::Round($avgTbMemMb,1))MB")
 Assert-Test "Per-process thread count matches the OS (delta <= 2)" $procThreadOk $procDetail
