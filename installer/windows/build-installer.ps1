@@ -1,69 +1,76 @@
-# ==============================================================================
-# TraceBench Automated Windows One-Click Installer Builder
-# Compiles release artifacts and packages using NSIS
-# ==============================================================================
-
+# Builds the Windows release: NSIS installer, single-file portable exe and portable zip.
+# The version is read from backend\Cargo.toml.
 param(
-    [string]$Version = "1.0.0"
+    [ValidateSet("all", "installer", "portable")]
+    [string]$Only = "all",
+    [switch]$SkipBuild
 )
 
 $ErrorActionPreference = "Stop"
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ProjectRoot = (Resolve-Path "$ScriptDir\..\..").Path
+$Root = (Resolve-Path "$PSScriptRoot\..\..").Path
 
-Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  Building TraceBench One-Click Windows Installer v$Version" -ForegroundColor Green
-Write-Host "==========================================================" -ForegroundColor Cyan
+$match = Select-String -Path "$Root\backend\Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1
+if (-not $match) { throw "No version in backend\Cargo.toml" }
+$Version = $match.Matches[0].Groups[1].Value
+Write-Host "TraceBench $Version" -ForegroundColor Cyan
 
-# 1. Build Frontend Production Assets
-Write-Host "`n[1/3] Building Frontend Production Dist..." -ForegroundColor Yellow
-Push-Location "$ProjectRoot\frontend"
-try {
-    npm run build
-} finally {
-    Pop-Location
+$TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+if (-not [IO.Path]::IsPathRooted($TargetDir)) { $TargetDir = Join-Path "$Root\backend" $TargetDir }
+$BackendExe = Join-Path $TargetDir "release\tracebench_backend.exe"
+
+function Invoke-Step([string]$What, [scriptblock]$Command) {
+    Write-Host "`n== $What" -ForegroundColor Yellow
+    & $Command
+    if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
 }
 
-# 2. Build Backend Release Binary
-Write-Host "`n[2/3] Building Rust Backend (Release Profile)..." -ForegroundColor Yellow
-Push-Location "$ProjectRoot\backend"
-try {
-    & "$env:USERPROFILE\.cargo\bin\cargo.exe" build --release
-} finally {
-    Pop-Location
+if (-not $SkipBuild) {
+    Push-Location "$Root\frontend"
+    try { Invoke-Step "Frontend" { npm run build } } finally { Pop-Location }
+    Push-Location "$Root\backend"
+    try { Invoke-Step "Backend" { & "$env:USERPROFILE\.cargo\bin\cargo.exe" build --release --jobs 2 } } finally { Pop-Location }
+}
+if (-not (Test-Path $BackendExe)) { throw "Missing $BackendExe" }
+if (-not (Test-Path "$Root\frontend\dist\index.html")) { throw "Missing frontend\dist; build the frontend first" }
+$built = (Get-Item $BackendExe).VersionInfo.ProductVersion
+if ($built -ne $Version) { throw "$BackendExe is version '$built', not $Version; rebuild it" }
+
+$Output = "$Root\dist-installer"
+New-Item -ItemType Directory -Force $Output | Out-Null
+
+$Nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+if (-not (Test-Path $Nsis)) { $Nsis = (Get-Command makensis -ErrorAction Stop).Source }
+
+$artifacts = @()
+if ($Only -ne "portable") {
+    Invoke-Step "Installer" { & $Nsis /V2 "/DPRODUCT_VERSION=$Version" "/DBACKEND_EXE=$BackendExe" "$PSScriptRoot\tracebench.nsi" }
+    $artifacts += "$Output\TraceBench-Setup-v$Version-x64.exe"
+}
+if ($Only -ne "installer") {
+    Invoke-Step "Portable exe" { & $Nsis /V2 "/DPRODUCT_VERSION=$Version" "/DBACKEND_EXE=$BackendExe" "$PSScriptRoot\portable.nsi" }
+    $artifacts += "$Output\TraceBench-Portable-v$Version-x64.exe"
+
+    Write-Host "`n== Portable zip" -ForegroundColor Yellow
+    $Stage = "$Root\dist-portable\TraceBench-v$Version-Portable"
+    if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
+    New-Item -ItemType Directory -Force $Stage | Out-Null
+    Copy-Item $BackendExe "$Stage\TraceBench.exe"
+    Copy-Item "$Root\frontend\dist" "$Stage\dist" -Recurse
+    @"
+TraceBench $Version (portable, Windows x64)
+
+Run TraceBench.exe. It opens http://127.0.0.1:4820 in your browser.
+Close its console window to stop it.
+
+Recordings (tracebench.db) and memory dumps are kept in this folder.
+TraceBench.exe --no-open starts it without opening the browser.
+"@ | Set-Content "$Stage\README-PORTABLE.txt" -Encoding ASCII
+    $Zip = "$Output\TraceBench-Portable-v$Version-x64.zip"
+    Compress-Archive -Path $Stage -DestinationPath $Zip -Force
+    $artifacts += $Zip
 }
 
-# 3. Create Output Directory
-$OutputDir = "$ProjectRoot\dist-installer"
-if (-not (Test-Path $OutputDir)) {
-    New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+Write-Host ""
+foreach ($file in $artifacts) {
+    "{0}  ({1:N1} MB)" -f $file, ((Get-Item $file).Length / 1MB) | Write-Host -ForegroundColor Green
 }
-
-# 4. Invoke NSIS Compiler
-Write-Host "`n[3/3] Compiling One-Click Installer via NSIS (makensis)..." -ForegroundColor Yellow
-$NsisExe = "C:\Program Files (x86)\NSIS\makensis.exe"
-if (-not (Test-Path $NsisExe)) {
-    $NsisCmd = Get-Command makensis -ErrorAction SilentlyContinue
-    if ($NsisCmd) {
-        $NsisExe = $NsisCmd.Source
-    } else {
-        throw "NSIS executable 'makensis.exe' not found at '$NsisExe' or in system PATH."
-    }
-}
-
-Push-Location "$ScriptDir"
-try {
-    & $NsisExe "/DPRODUCT_VERSION=$Version" tracebench.nsi
-} finally {
-    Pop-Location
-}
-
-$InstallerPath = Join-Path $OutputDir "TraceBench-Setup-v$Version-x64.exe"
-if (Test-Path $InstallerPath) {
-    $SizeMb = [math]::Round((Get-Item $InstallerPath).Length / 1MB, 2)
-    Write-Host "`n[SUCCESS] Installer built successfully!" -ForegroundColor Green
-    Write-Host "  Target: $InstallerPath ($SizeMb MB)" -ForegroundColor Cyan
-} else {
-    throw "Installer binary was not generated."
-}
-

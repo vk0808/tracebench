@@ -5,8 +5,9 @@ import { addSessionAnnotation } from '../api';
 import { AppIcon } from './AppIcon';
 import { TraceChart } from './TraceChart';
 import { TargetPicker } from './live/TargetPicker';
-import { buildResources, sampleTime, type History, type Resource } from './live/resources';
+import { buildResources, sampleTime, type History, type Resource, type Stat } from './live/resources';
 import { useSystemDetails } from './live/useSystemDetails';
+import { useProcessFacts } from './live/useProcessFacts';
 import { exportLive } from './live/exporting';
 
 interface LiveTelemetryViewProps {
@@ -76,6 +77,16 @@ const Detail: React.FC<DetailProps> = ({ r, windowMs, end, onPan, onZoom }) => {
   const last = end ?? r.times[r.times.length - 1] ?? 0;
   const inView = r.series[0].values.filter((v, i): v is number => v !== null && r.times[i] >= last - windowMs && r.times[i] <= last);
 
+  // the range of the first line in the visible window
+  const of = r.series.length > 1 ? ` ${r.series[0].label.toLowerCase()}` : '';
+  const range: Stat[] = inView.length
+    ? [
+        [`Lowest${of} in view`, r.format(Math.min(...inView))],
+        [`Average${of} in view`, r.format(inView.reduce((a, b) => a + b, 0) / inView.length)],
+        [`Peak${of} in view`, r.format(Math.max(...inView))],
+      ]
+    : [];
+
   useEffect(() => {
     if (!maximized) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMaximized(false);
@@ -123,14 +134,9 @@ const Detail: React.FC<DetailProps> = ({ r, windowMs, end, onPan, onZoom }) => {
         format={r.format}
         ariaLabel={`${r.name} ${r.axis}, currently ${r.value}`}
       />
-      {inView.length > 0 && (
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          In view: low {r.format(Math.min(...inView))}, average {r.format(inView.reduce((a, b) => a + b, 0) / inView.length)}, peak {r.format(Math.max(...inView))}
-        </p>
-      )}
       <div className="mt-5 grid gap-x-8 gap-y-5 xl:grid-cols-[3fr_2fr]">
         <dl className="grid grid-cols-2 content-start gap-x-6 gap-y-4 sm:grid-cols-3">
-          {r.stats.map(([label, value]) => (
+          {[...r.stats, ...range].map(([label, value]) => (
             <div key={label} className="min-w-0">
               <dt className="text-xs text-slate-500 dark:text-slate-400">{label}</dt>
               <dd className="readout truncate text-2xl" title={value}>{value}</dd>
@@ -170,7 +176,8 @@ const LiveTelemetryViewComponent: React.FC<LiveTelemetryViewProps> = ({
   const [marker, setMarker] = useState('');
 
   const system = selectedPid === 0;
-  const live = useSystemDetails(isActive && system && !replaySession);
+  const live = useSystemDetails(isActive && !replaySession);
+  const facts = useProcessFacts(selectedPid, isActive && !replaySession);
   const paused = !replaySession && frozen !== null && frozen.pid === selectedPid ? frozen : null;
   const replayStart = replaySession ? new Date(replaySession.session.start_time_iso).getTime() : 0;
   const shown = useMemo(
@@ -181,8 +188,8 @@ const LiveTelemetryViewComponent: React.FC<LiveTelemetryViewProps> = ({
   const history = paused?.history ?? live.history;
 
   const resources = useMemo(
-    () => buildResources({ samples: shown, pid: selectedPid, details: replaySession ? null : live.details, history }),
-    [shown, selectedPid, live.details, history, replaySession],
+    () => buildResources({ samples: shown, pid: selectedPid, details: replaySession ? null : live.details, history, facts }),
+    [shown, selectedPid, live.details, history, replaySession, facts],
   );
   const selected = resources.find((r) => r.key === selectedKey) ?? resources.find((r) => r.key.startsWith(`${selectedKey.split(':')[0]}`)) ?? resources[0];
 

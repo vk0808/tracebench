@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../../backend/Cargo.toml" | tr -d '\r' | head -1)"
 ARCH="amd64"
 
 # Parse CLI arguments

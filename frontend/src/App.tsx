@@ -379,6 +379,7 @@ export const App: React.FC = () => {
             <h1 className="font-bold text-base tracking-tight text-slate-900 dark:text-white font-mono leading-none">
               TraceBench
             </h1>
+            <span className="text-[10px] text-slate-500">v{__APP_VERSION__}</span>
           </div>
         </div>
 

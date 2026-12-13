@@ -378,7 +378,7 @@ pub fn resolve_friendly_app_name(raw_name: &str) -> String {
         "discord.exe" | "discord" => "Discord".to_string(),
         "steam.exe" | "steam" => "Steam".to_string(),
         "blender.exe" | "blender" => "Blender".to_string(),
-        "tracebench_backend.exe" => "TraceBench Core".to_string(),
+        "tracebench_backend.exe" | "tracebench.exe" => "TraceBench Core".to_string(),
         _ => {
             let base = raw_name.trim_end_matches(".exe");
             if base.is_empty() {

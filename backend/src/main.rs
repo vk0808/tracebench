@@ -3,6 +3,7 @@ mod db;
 mod details;
 mod diagnostics;
 mod models;
+mod procinfo;
 mod proctree;
 mod routes;
 mod telemetry;
@@ -26,8 +27,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     println!("===========================================================");
-    println!("  TRACEBENCH CORE ENGINE - 100ms Telemetry Standard");
+    println!("  TRACEBENCH {} - 100ms Telemetry Standard", env!("CARGO_PKG_VERSION"));
     println!("===========================================================");
+
+    // Installed and portable copies are named TraceBench.exe and keep their data beside it
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("TraceBench.exe")) {
+            if let Some(dir) = exe.parent() {
+                std::env::set_current_dir(dir)?;
+            }
+        }
+    }
+
+    let port: u16 = std::env::var("TRACEBENCH_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4820);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let args: Vec<String> = std::env::args().collect();
+    let no_open = args.iter().any(|a| a == "--no-open" || a == "-n");
+
+    // Claim the port before touching the database: a second launch only shows the running instance
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            println!("[HTTP/WS] http://{addr} is already in use; TraceBench is probably running.");
+            if !no_open {
+                open_browser(port);
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
 
     let db_path = "tracebench.db";
     let db = Database::new(db_path)?;
@@ -43,31 +71,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = create_router(engine).layer(cors);
 
-    let port: u16 = std::env::var("TRACEBENCH_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4820);
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
     println!("[HTTP/WS] Server listening on http://{}", addr);
-
-    let args: Vec<String> = std::env::args().collect();
-    let no_open = args.iter().any(|a| a == "--no-open" || a == "-n");
     if !no_open {
-        let url = format!("http://127.0.0.1:{}", port);
-        let url = url.as_str();
-        #[cfg(windows)]
-        {
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "start", url])
-                .spawn();
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let _ = std::process::Command::new("xdg-open")
-                .arg(url)
-                .spawn();
-        }
+        open_browser(port);
     }
 
-    let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+fn open_browser(port: u16) {
+    let url = format!("http://127.0.0.1:{port}");
+    #[cfg(windows)]
+    let _ = std::process::Command::new("cmd").args(["/C", "start", url.as_str()]).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
 }

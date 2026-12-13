@@ -37,6 +37,7 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         .route("/api/process/:pid/dump", post(capture_process_dump_handler))
         .route("/api/process/:pid/crash-watch", post(start_crash_watch_handler).get(crash_watch_status_handler).delete(stop_crash_watch_handler))
         .route("/api/process/:pid/memory", get(memory_snapshot_handler))
+        .route("/api/process/:pid/facts", get(process_facts_handler))
         .route("/api/process/:pid/flight/start", post(start_diagnostic_flight_handler))
         .route("/api/process/:pid/flight/stop", post(stop_diagnostic_flight_handler))
         .route("/api/process/:pid/flight/status", get(get_diagnostic_flight_status_handler))
@@ -85,7 +86,7 @@ async fn health_check() -> Json<serde_json::Value> {
         "status": "healthy",
         "service": "tracebench_backend",
         "sampling_resolution_ms": 100,
-        "version": "1.0.0"
+        "version": env!("CARGO_PKG_VERSION")
     }))
 }
 
@@ -434,6 +435,10 @@ async fn stop_crash_watch_handler(Path(pid): Path<u32>) -> Json<Option<crate::di
 
 async fn memory_snapshot_handler(Path(pid): Path<u32>) -> Result<Json<crate::diagnostics::MemorySnapshot>, (StatusCode, String)> {
     crate::diagnostics::memory_snapshot(pid).map(Json).map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
+async fn process_facts_handler(Path(pid): Path<u32>) -> Result<Json<crate::procinfo::ProcessFacts>, (StatusCode, String)> {
+    crate::procinfo::process_facts(pid).map(Json).ok_or_else(|| (StatusCode::NOT_FOUND, format!("PID {pid} is not running.")))
 }
 
 async fn start_diagnostic_flight_handler(

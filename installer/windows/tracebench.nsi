@@ -1,107 +1,119 @@
-; ==============================================================================
-; TraceBench NSIS One-Click Installer Script
-; Modern UI 2 with Desktop & Start Menu Shortcuts, Uninstaller & Add/Remove Programs
-; ==============================================================================
+; TraceBench installer. Build with build-installer.ps1, which supplies the version and paths.
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
-; General Definitions
-!define PRODUCT_NAME "TraceBench"
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "1.0.0"
+  !error "PRODUCT_VERSION is not defined; build with build-installer.ps1"
 !endif
-!define PRODUCT_PUBLISHER "TraceBench Systems"
-!define PRODUCT_WEB_SITE "https://github.com/tracebench"
-!define PRODUCT_DIR_REGKEY "Software\Microsoft\Windows\CurrentVersion\App Paths\TraceBench.exe"
-!define PRODUCT_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
-!define PRODUCT_UNINST_ROOT_KEY "HKCU"
 
-; Installer Attributes
+!define PRODUCT_NAME "TraceBench"
+!define PRODUCT_PUBLISHER "TraceBench Systems"
+!define PRODUCT_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
+
 Name "${PRODUCT_NAME} ${PRODUCT_VERSION}"
 OutFile "..\..\dist-installer\TraceBench-Setup-v${PRODUCT_VERSION}-x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\TraceBench"
-InstallDirRegKey ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_DIR_REGKEY}" ""
+InstallDirRegKey HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-; Interface Configuration
+VIProductVersion "${PRODUCT_VERSION}.0"
+VIAddVersionKey "ProductName" "${PRODUCT_NAME}"
+VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
+VIAddVersionKey "FileVersion" "${PRODUCT_VERSION}"
+VIAddVersionKey "FileDescription" "${PRODUCT_NAME} Setup"
+VIAddVersionKey "CompanyName" "${PRODUCT_PUBLISHER}"
+VIAddVersionKey "LegalCopyright" "${PRODUCT_PUBLISHER}"
+
+!define MUI_ICON "..\..\backend\assets\tracebench.ico"
+!define MUI_UNICON "..\..\backend\assets\tracebench.ico"
 !define MUI_ABORTWARNING
 
-; Installer Pages (One-Click flow with Directory & Finish)
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\TraceBench.bat"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\TraceBench.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch TraceBench Now"
 !insertmacro MUI_PAGE_FINISH
 
-; Uninstaller Pages
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
 
-; Languages
 !insertmacro MUI_LANGUAGE "English"
 
-; Installation Section
+; A running program keeps its file locked, so opening it for writing fails
+!macro RequireClosed UN FILE
+  IfFileExists "$INSTDIR\${FILE}" 0 closed_${UN}${FILE}
+  retry_${UN}${FILE}:
+    ClearErrors
+    FileOpen $0 "$INSTDIR\${FILE}" a
+    IfErrors 0 opened_${UN}${FILE}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "TraceBench is running. Close its window, then choose Retry." /SD IDCANCEL IDRETRY retry_${UN}${FILE}
+    Abort "TraceBench is still running."
+  opened_${UN}${FILE}:
+    FileClose $0
+  closed_${UN}${FILE}:
+!macroend
+
 Section "MainSection" SEC01
-  SetOutPath "$INSTDIR"
+  !insertmacro RequireClosed "i" "TraceBench.exe"
+  !insertmacro RequireClosed "i" "tracebench_backend.exe"
+
+  ; 1.0 layout
+  Delete "$INSTDIR\tracebench_backend.exe"
+  Delete "$INSTDIR\TraceBench.bat"
+  ; asset names change every build
+  RMDir /r "$INSTDIR\dist"
+
   SetOverwrite on
-
-  ; Copy backend executable
-  File /oname=tracebench_backend.exe "..\..\backend\target\release\tracebench_backend.exe"
-
-  ; Copy frontend distribution assets
   SetOutPath "$INSTDIR\dist"
   File /r "..\..\frontend\dist\*.*"
-
-  ; Create Launcher Batch Script (Starts backend with --open and minimizes terminal)
   SetOutPath "$INSTDIR"
-  FileOpen $0 "$INSTDIR\TraceBench.bat" w
-  FileWrite $0 '@echo off$\r$\n'
-  FileWrite $0 'start "" "%~dp0tracebench_backend.exe" --open$\r$\n'
-  FileClose $0
+  File /oname=TraceBench.exe "${BACKEND_EXE}"
 
-  ; Create Shortcuts in Start Menu and Desktop
+  ; minimised: the console window is how the user stops TraceBench
   CreateDirectory "$SMPROGRAMS\TraceBench"
-  CreateShortcut "$SMPROGRAMS\TraceBench\TraceBench.lnk" "$INSTDIR\TraceBench.bat" "" "$INSTDIR\tracebench_backend.exe" 0
+  CreateShortcut "$SMPROGRAMS\TraceBench\TraceBench.lnk" "$INSTDIR\TraceBench.exe" "" "$INSTDIR\TraceBench.exe" 0 SW_SHOWMINIMIZED
   CreateShortcut "$SMPROGRAMS\TraceBench\Uninstall TraceBench.lnk" "$INSTDIR\uninst.exe"
-  CreateShortcut "$DESKTOP\TraceBench.lnk" "$INSTDIR\TraceBench.bat" "" "$INSTDIR\tracebench_backend.exe" 0
+  CreateShortcut "$DESKTOP\TraceBench.lnk" "$INSTDIR\TraceBench.exe" "" "$INSTDIR\TraceBench.exe" 0 SW_SHOWMINIMIZED
 
-  ; Write Uninstaller
   WriteUninstaller "$INSTDIR\uninst.exe"
 
-  ; Registry Keys for Add/Remove Programs
-  WriteRegStr ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_DIR_REGKEY}" "" "$INSTDIR\TraceBench.bat"
-  WriteRegStr ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_UNINST_KEY}" "DisplayName" "$(^Name)"
-  WriteRegStr ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_UNINST_KEY}" "UninstallString" "$INSTDIR\uninst.exe"
-  WriteRegStr ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_UNINST_KEY}" "DisplayIcon" "$INSTDIR\tracebench_backend.exe"
-  WriteRegStr ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_UNINST_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
-  WriteRegStr ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_UNINST_KEY}" "URLInfoAbout" "${PRODUCT_WEB_SITE}"
-  WriteRegStr ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_UNINST_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayName" "${PRODUCT_NAME}"
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayIcon" "$INSTDIR\TraceBench.exe"
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "UninstallString" '"$INSTDIR\uninst.exe"'
+  WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "EstimatedSize" "$0"
 SectionEnd
 
-; Uninstallation Section
 Section Uninstall
-  ; Remove Desktop & Start Menu Shortcuts
+  !insertmacro RequireClosed "u" "TraceBench.exe"
+
   Delete "$DESKTOP\TraceBench.lnk"
   Delete "$SMPROGRAMS\TraceBench\TraceBench.lnk"
   Delete "$SMPROGRAMS\TraceBench\Uninstall TraceBench.lnk"
   RMDir "$SMPROGRAMS\TraceBench"
 
-  ; Remove Installed Files
   RMDir /r "$INSTDIR\dist"
-  Delete "$INSTDIR\tracebench_backend.exe"
-  Delete "$INSTDIR\TraceBench.bat"
-  Delete "$INSTDIR\tracebench.db"
-  Delete "$INSTDIR\tracebench.db-shm"
-  Delete "$INSTDIR\tracebench.db-wal"
+  Delete "$INSTDIR\TraceBench.exe"
   Delete "$INSTDIR\uninst.exe"
+
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete your recorded benchmarks and memory dumps?" /SD IDNO IDNO keep
+    Delete "$INSTDIR\tracebench.db"
+    Delete "$INSTDIR\tracebench.db-shm"
+    Delete "$INSTDIR\tracebench.db-wal"
+    RMDir /r "$INSTDIR\dumps"
+  keep:
   RMDir "$INSTDIR"
 
-  ; Remove Registry Keys
-  DeleteRegKey ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_UNINST_KEY}"
-  DeleteRegKey ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_DIR_REGKEY}"
+  DeleteRegKey HKCU "${PRODUCT_UNINST_KEY}"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\TraceBench.exe"
   SetAutoClose true
 SectionEnd

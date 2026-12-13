@@ -1,3 +1,26 @@
+export interface ProcessFacts {
+  processes: number;
+  cpu_user_secs: number;
+  cpu_kernel_secs: number;
+  working_set_bytes: number;
+  page_faults: number;
+  read_bytes: number;
+  written_bytes: number;
+  started_ms: number;
+  uptime_secs: number;
+  priority: string | null;
+  allowed_processors: number | null;
+  session_id: number | null;
+  peak_working_set_bytes: number | null;
+  peak_commit_bytes: number | null;
+  paged_pool_bytes: number | null;
+  nonpaged_pool_bytes: number | null;
+  read_ops: number | null;
+  write_ops: number | null;
+  gdi_objects: number | null;
+  user_objects: number | null;
+}
+
 export interface ProcessInfo {
   pid: number;
   name: string;

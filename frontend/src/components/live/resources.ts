@@ -1,4 +1,4 @@
-import type { SystemDetails, TelemetrySample } from '../../types';
+import type { ProcessFacts, SystemDetails, TelemetrySample } from '../../types';
 import type { TraceSeries } from '../TraceChart';
 import { formatBytes, formatBytesRate, formatCount, formatCpu } from '../../utils/formatters';
 
@@ -54,6 +54,10 @@ function bitRate(bytesPerSec: number): string {
   return `${(bits / 1e3).toFixed(0)} Kbps`;
 }
 
+const count = (v: number | null | undefined) => (v == null ? '—' : Math.round(v).toLocaleString('en-US'));
+const bytes = (v: number | null | undefined) => (v == null ? '—' : formatBytes(v));
+const duration = (secs: number | null | undefined) => (secs == null ? '—' : uptime(secs));
+
 function uptime(secs: number): string {
   const p = (n: number) => String(Math.floor(n)).padStart(2, '0');
   return `${Math.floor(secs / 86400)}:${p((secs % 86400) / 3600)}:${p((secs % 3600) / 60)}:${p(secs % 60)}`;
@@ -64,14 +68,18 @@ interface Input {
   pid: number;
   details: SystemDetails | null;
   history: History;
+  facts?: ProcessFacts | null;
 }
 
-export function buildResources({ samples, pid, details, history }: Input): Resource[] {
+export function buildResources({ samples, pid, details, history, facts }: Input): Resource[] {
   const last = samples[samples.length - 1];
   const times = samples.map(sampleTime);
   const pick = (f: (s: TelemetrySample) => number) => samples.map(f);
   const system = pid === 0;
   const d = system ? details : null;
+  const f = system ? null : facts;
+  // facts about the machine that also put a single process's figures in context
+  const machine = system ? null : details;
   const pending = d && !d.static_ready ? 'Reading…' : '—';
 
   const out: Resource[] = [];
@@ -91,7 +99,7 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
     max: system ? 100 : undefined,
     format: percent,
     axis: system ? '% utilization' : '% of all logical processors',
-    device: c?.name,
+    device: c?.name ?? machine?.cpu.name,
     stats: c
       ? [
           ['Utilization', percent(cpuNow)],
@@ -105,7 +113,15 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
           ['CPU', percent(cpuNow)],
           ['User', percent(last?.cpu_user_pct ?? 0)],
           ['Kernel', percent(last?.cpu_kernel_pct ?? 0)],
-          ...(system ? [] : ([['Processes in tree', String(last?.tree_process_count ?? 0)]] as Stat[])),
+          ...(system
+            ? []
+            : ([
+                ['Processes', String(last?.tree_process_count ?? 0)],
+                ['Threads', count(last?.thread_count)],
+                ['Handles', count(last?.handle_count)],
+                ['CPU time', duration(f && f.cpu_user_secs + f.cpu_kernel_secs)],
+                ['Up time', duration(f?.uptime_secs)],
+              ] as Stat[])),
         ],
     specs: c
       ? [
@@ -120,7 +136,19 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
           ['Kernel time', percent(last?.cpu_kernel_pct ?? 0)],
           ['Utility (frequency-scaled)', percent(c.utility_pct)],
         ]
-      : [],
+      : system
+        ? []
+        : [
+            ['Processor speed', ghz(machine?.cpu.speed_mhz ?? 0)],
+            ['Base speed', ghz(machine?.cpu.base_speed_mhz ?? 0)],
+            ['Cores', String(machine?.cpu.cores || '—')],
+            ['Logical processors', String(machine?.cpu.logical_processors || '—')],
+            ['Processors this process may use', count(f?.allowed_processors)],
+            ['Priority', f?.priority ?? '—'],
+            ['Started', f?.started_ms ? new Date(f.started_ms).toLocaleString([], { hour12: false }) : '—'],
+            ['CPU time in user mode', duration(f?.cpu_user_secs)],
+            ['CPU time in kernel mode', duration(f?.cpu_kernel_secs)],
+          ],
     note: c
       ? 'Utilization is busy time, which current Windows 11 Task Manager shows. Older builds show the frequency-scaled utility figure instead.'
       : undefined,
@@ -156,7 +184,9 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
             ['Private working set', formatBytes(mem)],
             ['Private commit', formatBytes(last?.memory_vsz_bytes)],
             ['Page faults', `${formatCount(last?.page_faults_per_sec)}/s`],
-            ['Root process working set', formatBytes(last?.self_memory_rss_bytes)],
+            ['Working set', bytes(f?.working_set_bytes)],
+            ['Main process working set', formatBytes(last?.self_memory_rss_bytes)],
+            ...(machine?.memory.total_bytes ? ([['Share of physical memory', percent((mem / machine.memory.total_bytes) * 100)]] as Stat[]) : []),
           ],
     specs: m
       ? [
@@ -165,7 +195,16 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
           ['Form factor', d?.static_ready ? m.form_factor : pending],
           ['Hardware reserved', d?.static_ready ? formatBytes(m.hardware_reserved_bytes) : pending],
         ]
-      : [],
+      : system
+        ? []
+        : [
+            ['Installed memory', machine?.memory.total_bytes ? gb(machine.memory.total_bytes) : '—'],
+            ['Peak working set (main process)', bytes(f?.peak_working_set_bytes)],
+            ['Peak commit (main process)', bytes(f?.peak_commit_bytes)],
+            ['Paged pool (main process)', bytes(f?.paged_pool_bytes)],
+            ['Non-paged pool (main process)', bytes(f?.nonpaged_pool_bytes)],
+            ['Page faults since start', count(f?.page_faults)],
+          ],
   });
 
   if (d) {
@@ -280,8 +319,12 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
     ],
     format: formatBytesRate,
     axis: 'bytes per second',
-    stats: [['Read', formatBytesRate(read)], ['Write', formatBytesRate(write)]],
-    specs: [],
+    stats: [
+      ['Read', formatBytesRate(read)],
+      ['Write', formatBytesRate(write)],
+      ...(system ? [] : ([['Read since start', bytes(f?.read_bytes)], ['Written since start', bytes(f?.written_bytes)]] as Stat[])),
+    ],
+    specs: system ? [] : [['Read operations (main process)', count(f?.read_ops)], ['Write operations (main process)', count(f?.write_ops)]],
     note: system ? undefined : 'Process I/O counts every read and write the process issues, so it can differ from Task Manager’s disk column.',
   });
 
@@ -317,11 +360,11 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
       specs: [],
     });
   }
-  out.push(threadsResource(samples, system));
+  out.push(threadsResource(samples, system, f));
   return out;
 }
 
-function threadsResource(samples: TelemetrySample[], system: boolean): Resource {
+function threadsResource(samples: TelemetrySample[], system: boolean, facts?: ProcessFacts | null): Resource {
   const last = samples[samples.length - 1];
   return {
       key: 'threads',
@@ -334,7 +377,14 @@ function threadsResource(samples: TelemetrySample[], system: boolean): Resource 
       format: (v) => Math.round(v).toLocaleString('en-US'),
       axis: 'threads',
       stats: [['Threads', String(last?.thread_count ?? 0)], ['Handles', (last?.handle_count ?? 0).toLocaleString('en-US')]],
-      specs: [],
+      specs: system
+        ? []
+        : [
+            ['Processes in tree', String(last?.tree_process_count ?? 0)],
+            ['GDI objects (main process)', count(facts?.gdi_objects)],
+            ['USER objects (main process)', count(facts?.user_objects)],
+            ['Session', count(facts?.session_id)],
+          ],
       note: system
         ? undefined
         : 'Windows does not attribute network or GPU use to a process through the counters TraceBench reads, so they are shown for the entire system only.',

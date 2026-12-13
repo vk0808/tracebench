@@ -4,7 +4,7 @@ import {
   DetailedProcessStack,
   DumpFileInfo,
   HardwareSystemInfo,
-  SystemDetails,
+  ProcessFacts, SystemDetails,
   DevicePoint,
   CrashWatch,
   MemorySnapshot,
@@ -300,6 +300,14 @@ export function getDumpDownloadUrl(filename: string): string {
 export async function fetchHardwareInfo(): Promise<HardwareSystemInfo> {
   const res = await fetch(`${API_BASE}/api/system/hardware`);
   if (!res.ok) throw new Error('Failed to fetch hardware information');
+  return await res.json();
+}
+
+/** null once the process has exited */
+export async function fetchProcessFacts(pid: number): Promise<ProcessFacts | null> {
+  const res = await fetch(`${API_BASE}/api/process/${pid}/facts`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Failed to fetch process facts');
   return await res.json();
 }
 

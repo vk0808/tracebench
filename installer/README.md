@@ -6,31 +6,25 @@ This directory contains the production-grade, one-click installer generation pip
 
 ## Quick Start: One-Click Generation
 
-### Windows (.exe Installer via NSIS)
-You can quickly generate the standalone Windows installer executable using either the batch script or PowerShell:
+### Windows
 
-1. **Option A (Double-Click Batch Script):**
-   - Double-click `build-installer.bat` at the repository root, or run:
-     ```cmd
-     .\installer\windows\build-installer.bat
-     ```
-   - Optionally pass a custom version:
-     ```cmd
-     .\installer\windows\build-installer.bat 1.2.0
-     ```
+```powershell
+.\build-installer.bat              # builds everything, then packages it
+.\build-installer.bat -SkipBuild   # packages what is already built
+.\build-portable.bat               # portable builds only
+```
 
-2. **Option B (PowerShell):**
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\installer\windows\build-installer.ps1 -Version 1.0.0
-   ```
+Output, in `dist-installer\`:
 
-* **Generated Output:** `dist-installer\TraceBench-Setup-v1.0.0-x64.exe` (~2.1 MB)
-* **What it does:**
-  - Installs TraceBench to `%LOCALAPPDATA%\Programs\TraceBench` (no admin rights required).
-  - Creates Desktop and Start Menu shortcuts.
-  - Bundles the native Rust poller binary and pre-built frontend distribution.
-  - Includes a clean uninstaller integrated with Windows **Add or Remove Programs**.
-  - Starts the backend engine with `--open` which automatically launches your default browser at `http://127.0.0.1:4820`.
+| File | What it is |
+| --- | --- |
+| `TraceBench-Setup-v<version>-x64.exe` | NSIS installer. Per user, no admin rights, Start Menu and desktop shortcuts, listed in Add or Remove Programs. Uninstalling asks before deleting recordings. |
+| `TraceBench-Portable-v<version>-x64.exe` | NSIS single file. Unpacks into `TraceBench-Portable\` beside itself and starts. Recordings stay in that folder. |
+| `TraceBench-Portable-v<version>-x64.zip` | The same files as a folder. |
+
+### Versioning
+
+The version is set in `backend/Cargo.toml` and nowhere else. The program file, installer, portable builds, `.deb` package and UI read it from there. To release, change it, run `build-installer.bat`, then tag the commit `v<version>`.
 
 ---
 
@@ -45,7 +39,7 @@ Run the provided WSL runner batch file from Command Prompt or PowerShell:
 ```
 Example:
 ```cmd
-.\installer\linux\build-deb-wsl.bat 1.0.0 amd64
+.\installer\linux\build-deb-wsl.bat <version> amd64
 ```
 This automatically converts Windows workspace paths to `/mnt/...` in WSL, normalizes script line endings, and invokes the Debian packager inside your WSL environment.
 
@@ -53,18 +47,18 @@ This automatically converts Windows workspace paths to `/mnt/...` in WSL, normal
 Execute the POSIX shell script with CLI flags:
 ```bash
 chmod +x ./installer/linux/build-deb.sh
-./installer/linux/build-deb.sh --version 1.0.0 --arch amd64
+./installer/linux/build-deb.sh --arch amd64
 ```
 
 Supported Flags:
-* `--version <ver>`: Sets package version (defaults to `1.0.0`).
+* `--version <ver>`: Sets package version (defaults to the version in `backend/Cargo.toml`).
 * `--arch <arch>`: Sets target architecture (`amd64` or `arm64`, defaults to `amd64`).
 * `-h` or `--help`: Displays syntax and options.
 
-* **Generated Output:** `dist-installer/tracebench_1.0.0_amd64.deb`
+* **Generated Output:** `dist-installer/tracebench_<version>_amd64.deb`
 * **Installing the .deb on Debian / Ubuntu / Mint:**
   ```bash
-  sudo dpkg -i dist-installer/tracebench_1.0.0_amd64.deb
+  sudo dpkg -i dist-installer/tracebench_<version>_amd64.deb
   ```
 * **Installed Structure on Linux:**
   - `/usr/bin/tracebench` (launcher binary)

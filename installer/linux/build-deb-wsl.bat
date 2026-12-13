@@ -5,7 +5,7 @@ echo ==========================================================
 echo   TraceBench Linux (.deb) Builder via WSL (Windows)
 echo ==========================================================
 
-set "VERSION=1.0.0"
+set "VERSION="
 set "ARCH=amd64"
 
 if not "%~1"=="" set "VERSION=%~1"
@@ -35,7 +35,9 @@ for /f "usebackq tokens=*" %%i in (`wsl wslpath -u "%CURRENT_DIR%"`) do set "WSL
 echo [WSL] Working directory: %WSL_PATH%
 echo [WSL] Executing installer/linux/build-deb.sh...
 
-wsl bash -c "cd '%WSL_PATH%' && dos2unix installer/linux/build-deb.sh 2>/dev/null || sed -i 's/\r$//' installer/linux/build-deb.sh && chmod +x installer/linux/build-deb.sh && ./installer/linux/build-deb.sh --version %VERSION% --arch %ARCH%"
+set "VERSION_ARG="
+if not "%VERSION%"=="" set "VERSION_ARG=--version %VERSION%"
+wsl bash -c "cd '%WSL_PATH%' && dos2unix installer/linux/build-deb.sh 2>/dev/null || sed -i 's/\r$//' installer/linux/build-deb.sh && chmod +x installer/linux/build-deb.sh && ./installer/linux/build-deb.sh %VERSION_ARG% --arch %ARCH%"
 
 if %ERRORLEVEL% neq 0 (
     echo.

@@ -35,7 +35,7 @@ export const AboutView: React.FC = () => {
   return (
     <div className="grid w-full gap-3 lg:grid-cols-2">
       <section className={`${PANEL} lg:col-span-2`}>
-        <h2 className="readout text-3xl font-semibold">TraceBench 1.0</h2>
+        <h2 className="readout text-3xl font-semibold">TraceBench {__APP_VERSION__}</h2>
         <p className="mt-2 max-w-prose text-sm text-slate-600 dark:text-slate-300">
           Watches the whole machine or one process tree, records benchmark runs to a local SQLite database and compares them.
           Everything stays on this computer.
