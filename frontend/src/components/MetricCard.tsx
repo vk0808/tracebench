@@ -24,8 +24,6 @@ interface MetricCardProps {
   unit?: 'percent' | 'memoryMb' | 'bytes' | 'bytesRate' | 'count' | 'diskMbSec' | string;
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
-  onHoverTimeIndex?: (index: number | null) => void;
-  isDarkTheme?: boolean;
   heightClass?: string;
   selector?: React.ReactNode;
 }

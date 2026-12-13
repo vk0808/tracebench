@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   X,
   Play,
@@ -6,9 +6,6 @@ import {
   FileText,
   Thermometer,
   Tag,
-  Layers,
-  Cpu,
-  HardDrive,
 } from 'lucide-react';
 
 interface RecordSetupModalProps {

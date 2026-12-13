@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { DetailedProcessStack, ProcessDumpResult } from '../types';
-import { fetchProcessStack, captureProcessDump, startDiagnosticFlight, stopDiagnosticFlight } from '../api';
-import { AppIcon } from './AppIcon';
-import { DumpInspectorModal } from './DumpInspectorModal';
+import { DetailedProcessStack, ProcessDumpResult } from '../../types';
+import { fetchProcessStack, captureProcessDump, startDiagnosticFlight, stopDiagnosticFlight } from '../../api';
+import { AppIcon } from '../../components/AppIcon';
+import { DumpInspectorModal } from '../../components/DumpInspectorModal';
 import { ProcessDiagnostics } from './ProcessDiagnostics';
 import {
   ArrowLeft,
@@ -10,19 +10,12 @@ import {
   Square,
   Activity,
   Layers,
-  Cpu,
-  Database,
-  Hash,
   Terminal,
-  Folder,
   Copy,
   Check,
   ShieldCheck,
-  Clock,
   Search,
   Camera,
-  Radio,
-  Wifi,
   ChevronDown,
 } from 'lucide-react';
 
@@ -31,7 +24,6 @@ interface ProcessDetailsViewProps {
   onBack: () => void;
   onStreamLive: (pid: number) => void;
   onRequestRecord: (pid: number, name: string) => void;
-  isDarkTheme?: boolean;
 }
 
 export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
@@ -39,7 +31,6 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
   onBack,
   onStreamLive,
   onRequestRecord,
-  isDarkTheme = true,
 }) => {
   const [stack, setStack] = useState<DetailedProcessStack | null>(null);
   const [loading, setLoading] = useState(true);

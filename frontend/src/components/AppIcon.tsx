@@ -1,16 +1,6 @@
 import React from 'react';
 import { API_ORIGIN } from '../api';
 import {
-  Monitor,
-  Terminal,
-  Folder,
-  Activity,
-  Cpu,
-  Layers,
-  FileCode,
-  Box,
-  Compass,
-  Code,
   Zap,
 } from 'lucide-react';
 

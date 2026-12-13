@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { fetchSystemDetails } from '../api';
-import type { SystemDetails } from '../types';
-import { formatBytes } from '../utils/formatters';
+import { fetchSystemDetails } from '../../api';
+import type { SystemDetails } from '../../types';
+import { formatBytes } from '../../utils/formatters';
 
 const PANEL = 'rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900';
 

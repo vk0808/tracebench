@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Search, X } from 'lucide-react';
 import type { ProcessInfo } from '../../types';
-import { AppIcon } from '../AppIcon';
+import { AppIcon } from '../../components/AppIcon';
 import { formatBytes } from '../../utils/formatters';
 
 interface TargetPickerProps {

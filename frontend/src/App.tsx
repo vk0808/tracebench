@@ -11,14 +11,14 @@ import {
   stopBenchmarkSession,
   subscribeWebSocket,
 } from './api';
-import { LiveTelemetryView } from './components/LiveTelemetryView';
-import { ProcessExplorerView } from './components/ProcessExplorerView';
-import { ProcessDetailsView } from './components/ProcessDetailsView';
-import { ComparativeStudioView } from './components/ComparativeStudioView';
-import { SessionsHistoryView } from './components/SessionsHistoryView';
-import { RecordSetupModal } from './components/RecordSetupModal';
-import { BenchmarkPdfReportModal } from './components/BenchmarkPdfReportModal';
-import { AboutView } from './components/AboutView';
+import { LiveTelemetryView } from './features/live/LiveTelemetryView';
+import { ProcessExplorerView } from './features/processes/ProcessExplorerView';
+import { ProcessDetailsView } from './features/processes/ProcessDetailsView';
+import { ComparativeStudioView } from './features/compare/ComparativeStudioView';
+import { SessionsHistoryView } from './features/sessions/SessionsHistoryView';
+import { RecordSetupModal } from './features/sessions/RecordSetupModal';
+import { BenchmarkPdfReportModal } from './features/sessions/BenchmarkPdfReportModal';
+import { AboutView } from './features/about/AboutView';
 import {
   Activity,
   Layers,
@@ -80,7 +80,6 @@ export const App: React.FC = () => {
     samples: TelemetrySample[];
   } | null>(null);
   const [sessions, setSessions] = useState<BenchmarkSession[]>([]);
-  const [wsConnected, setWsConnected] = useState<boolean>(false);
 
   // Multi-PID sample cache (up to 7200 samples per PID, an hour of live view)
   const [samplesByPid, setSamplesByPid] = useState<Record<number, TelemetrySample[]>>({});
@@ -230,9 +229,6 @@ export const App: React.FC = () => {
       },
       (updatedProcesses) => {
         setProcesses(updatedProcesses);
-      },
-      (connected) => {
-        setWsConnected(connected);
       }
     );
 
@@ -534,7 +530,6 @@ export const App: React.FC = () => {
                 setActiveTab('telemetry');
               }}
               onRequestRecord={(pid, name) => handleRequestStartRecord(pid, name)}
-              isDarkTheme={isDark}
             />
           ) : (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 shadow-xs max-w-xl mx-auto my-12 text-center space-y-4">
@@ -559,7 +554,6 @@ export const App: React.FC = () => {
             processes={processes}
             samplesByPid={samplesByPid}
             onTargetsChange={setComparedPids}
-            isDarkTheme={isDark}
           />
         </div>
 

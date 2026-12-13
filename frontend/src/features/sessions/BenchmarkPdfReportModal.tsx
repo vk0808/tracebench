@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { BenchmarkSession, TelemetrySample } from '../types';
-import { formatBytes, formatBytesRate, formatCpu, formatDuration, formatCount } from '../utils/formatters';
+import { BenchmarkSession, TelemetrySample } from '../../types';
+import { formatBytes, formatBytesRate, formatCpu, formatDuration, formatCount } from '../../utils/formatters';
 import {
   FileText,
   Printer,

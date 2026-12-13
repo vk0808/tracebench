@@ -1,11 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { ProcessDumpResult, ProcessInfo } from '../types';
-import { AppIcon } from './AppIcon';
-import { captureProcessDump } from '../api';
-import { DumpInspectorModal } from './DumpInspectorModal';
+import { ProcessDumpResult, ProcessInfo } from '../../types';
+import { AppIcon } from '../../components/AppIcon';
+import { captureProcessDump } from '../../api';
+import { DumpInspectorModal } from '../../components/DumpInspectorModal';
 import { Search, Play, Info, RefreshCw, Eye, Camera, ArrowUpDown, ArrowUp, ArrowDown, ChevronRight } from 'lucide-react';
 import { groupByApp, type ProcessGroup } from './processGroups';
-import { formatBytes, formatCpu, formatCount } from '../utils/formatters';
+import { formatBytes, formatCpu, formatCount } from '../../utils/formatters';
 
 interface ProcessExplorerViewProps {
   processes: ProcessInfo[];

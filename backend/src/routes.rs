@@ -1,4 +1,4 @@
-use crate::comparison::compare_sessions;
+use crate::storage::comparison::compare_sessions;
 use crate::models::{AddAnnotationRequest, StartSessionRequest, TelemetrySample, UpdateMetadataRequest};
 use crate::telemetry::TelemetryEngine;
 use axum::{
@@ -437,8 +437,8 @@ async fn memory_snapshot_handler(Path(pid): Path<u32>) -> Result<Json<crate::dia
     crate::diagnostics::memory_snapshot(pid).map(Json).map_err(|e| (StatusCode::BAD_REQUEST, e))
 }
 
-async fn process_facts_handler(Path(pid): Path<u32>) -> Result<Json<crate::procinfo::ProcessFacts>, (StatusCode, String)> {
-    crate::procinfo::process_facts(pid).map(Json).ok_or_else(|| (StatusCode::NOT_FOUND, format!("PID {pid} is not running.")))
+async fn process_facts_handler(Path(pid): Path<u32>) -> Result<Json<crate::diagnostics::procinfo::ProcessFacts>, (StatusCode, String)> {
+    crate::diagnostics::procinfo::process_facts(pid).map(Json).ok_or_else(|| (StatusCode::NOT_FOUND, format!("PID {pid} is not running.")))
 }
 
 async fn start_diagnostic_flight_handler(
@@ -552,7 +552,7 @@ struct HistoryQuery {
 async fn get_device_history_handler(
     State(engine): State<Arc<TelemetryEngine>>,
     Query(q): Query<HistoryQuery>,
-) -> Json<Vec<crate::details::DevicePoint>> {
+) -> Json<Vec<crate::telemetry::details::DevicePoint>> {
     Json(engine.details.history_since(q.since))
 }
 
@@ -575,7 +575,7 @@ async fn import_session_handler(
 
 async fn get_system_details_handler(
     State(engine): State<Arc<TelemetryEngine>>,
-) -> Json<crate::details::SystemDetails> {
+) -> Json<crate::telemetry::details::SystemDetails> {
     Json(engine.get_system_details())
 }
 

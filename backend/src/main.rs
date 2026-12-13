@@ -1,14 +1,10 @@
-mod comparison;
-mod db;
-mod details;
 mod diagnostics;
 mod models;
-mod procinfo;
-mod proctree;
 mod routes;
+mod storage;
 mod telemetry;
 
-use db::Database;
+use storage::db::Database;
 use routes::create_router;
 use std::net::SocketAddr;
 use telemetry::TelemetryEngine;

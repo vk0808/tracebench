@@ -1,4 +1,4 @@
-import type { ProcessInfo, TelemetrySample } from '../types';
+import type { ProcessInfo, TelemetrySample } from '../../types';
 
 /**
  * A process id lasts one run. What stays the same across restarts is the program: its executable and,

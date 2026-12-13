@@ -9,9 +9,9 @@ This directory contains the production-grade, one-click installer generation pip
 ### Windows
 
 ```powershell
-.\build-installer.bat              # builds everything, then packages it
-.\build-installer.bat -SkipBuild   # packages what is already built
-.\build-portable.bat               # portable builds only
+.\build.bat                       # builds everything, then packages it
+.\build.bat -SkipBuild            # packages what is already built
+.\build.bat -Only portable        # portable builds only
 ```
 
 Output, in `dist-installer\`:
@@ -24,7 +24,7 @@ Output, in `dist-installer\`:
 
 ### Versioning
 
-The version is set in `backend/Cargo.toml` and nowhere else. The program file, installer, portable builds, `.deb` package and UI read it from there. To release, change it, run `build-installer.bat`, then tag the commit `v<version>`.
+The version is set in `backend/Cargo.toml` and nowhere else. The program file, installer, portable builds, `.deb` package and UI read it from there. To release, change it, run `build.bat`, then tag the commit `v<version>`.
 
 ---
 

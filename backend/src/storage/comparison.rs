@@ -1,4 +1,4 @@
-use crate::db::Database;
+use crate::storage::db::Database;
 use crate::models::{AlignedComparisonPoint, ComparisonResult, TelemetrySample};
 
 pub fn compare_sessions(

@@ -1,5 +1,5 @@
-use crate::db::Database;
-use crate::proctree::{snapshot_processes, TreeSampler, TreeStats};
+use crate::storage::db::Database;
+use crate::telemetry::proctree::{snapshot_processes, TreeSampler, TreeStats};
 use crate::models::{
     BenchmarkSession, ChildProcessBrief, DetailedProcessStack, DumpModuleBrief, DumpThreadBrief,
     GpuAdapterInfo, HardwareSystemInfo, NetworkInterfaceInfo, ProcessDumpResult, ProcessSummary,
@@ -333,7 +333,7 @@ pub struct ActiveSessionState {
 #[derive(Clone)]
 pub struct TelemetryEngine {
     pub(crate) sys: Arc<RwLock<System>>,
-    pub details: Arc<crate::details::DetailsStore>,
+    pub details: Arc<crate::telemetry::details::DetailsStore>,
     pub db: Database,
     pub active_session: Arc<RwLock<Option<ActiveSessionState>>>,
     /// Targets set through the HTTP API (scripts, diagnostic flights).
@@ -810,7 +810,7 @@ impl TelemetryEngine {
         let initial_serial_ports = get_system_serial_ports();
         let serial_ports_cache = Arc::new(RwLock::new((Instant::now(), initial_serial_ports)));
 
-        let details = Arc::new(crate::details::DetailsStore::new());
+        let details = Arc::new(crate::telemetry::details::DetailsStore::new());
         let engine = TelemetryEngine {
             sys: Arc::new(RwLock::new(sys)),
             details: details.clone(),
@@ -838,7 +838,7 @@ impl TelemetryEngine {
 
         engine.details.ensure_static_loading();
 
-        crate::details::start_sampler(details, gpu_metrics.clone(), engine.per_iface_metrics.clone());
+        crate::telemetry::details::start_sampler(details, gpu_metrics.clone(), engine.per_iface_metrics.clone());
 
         // Lightweight single-instance PDH sampler for system-wide Disk I/O & hardware-cycle OS CPU
         // (non-wildcard _Total counters only, ~0.01% CPU)

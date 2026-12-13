@@ -1,9 +1,9 @@
 import React, { useState, useMemo } from 'react';
-import { BenchmarkSession, TelemetrySample } from '../types';
-import { fetchSessionSamples, updateSessionMetadata, deleteSession, importSession } from '../api';
+import { BenchmarkSession, TelemetrySample } from '../../types';
+import { fetchSessionSamples, updateSessionMetadata, deleteSession, importSession } from '../../api';
 import { BenchmarkPdfReportModal } from './BenchmarkPdfReportModal';
-import { AppIcon } from './AppIcon';
-import { formatBytes, formatCpu, formatDuration, formatCount } from '../utils/formatters';
+import { AppIcon } from '../../components/AppIcon';
+import { formatBytes, formatCpu, formatDuration, formatCount } from '../../utils/formatters';
 import {
   FileText,
   Upload,
@@ -17,16 +17,9 @@ import {
   Printer,
   Search,
   Filter,
-  Calendar,
-  Clock,
-  Cpu,
-  Database,
   HardDrive,
   Activity,
   GitCompare,
-  Layers,
-  ChevronRight,
-  Sparkles,
 } from 'lucide-react';
 
 interface SessionsHistoryViewProps {

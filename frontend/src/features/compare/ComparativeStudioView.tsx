@@ -1,37 +1,23 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { ProcessInfo, TelemetrySample, BenchmarkSession, ComparisonResult } from '../types';
-import { fetchSessions, compareSessions, fetchProcesses } from '../api';
-import { MetricCard } from './MetricCard';
-import { AppIcon } from './AppIcon';
+import { ProcessInfo, TelemetrySample, BenchmarkSession, ComparisonResult } from '../../types';
+import { fetchSessions, compareSessions, fetchProcesses } from '../../api';
+import { MetricCard } from '../../components/MetricCard';
+import { AppIcon } from '../../components/AppIcon';
 import { findInstance, identityOf, samplesAcrossRestarts } from './appIdentity';
-import { sampleTime } from './live/resources';
+import { sampleTime } from '../live/resources';
 import {
   formatBytes,
   formatBytesRate,
   formatMemoryMb,
   formatCpu,
-  formatCount,
-  formatDuration,
-} from '../utils/formatters';
+} from '../../utils/formatters';
 import {
   GitCompare,
   Plus,
   X,
   Search,
-  Activity,
-  Cpu,
-  Database,
-  HardDrive,
   Award,
-  Layers,
-  Clock,
-  RotateCcw,
-  Sliders,
-  ChevronRight,
-  TrendingDown,
-  TrendingUp,
   LayoutGrid,
-  Maximize2,
 } from 'lucide-react';
 
 interface ComparedApp {
@@ -121,14 +107,12 @@ const RunComparison: React.FC<{ result: ComparisonResult }> = ({ result: r }) =>
 interface ComparativeStudioViewProps {
   processes: ProcessInfo[];
   samplesByPid: Record<number, TelemetrySample[]>;
-  isDarkTheme?: boolean;
   onTargetsChange: (pids: number[]) => void;
 }
 
 const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
   processes,
   samplesByPid,
-  isDarkTheme = true,
   onTargetsChange,
 }) => {
   // Mode toggle: Live Running Apps vs Saved Benchmark Traces
@@ -730,7 +714,6 @@ const [windowMs, setWindowMs] = useState(30_000);
                   fill: false,
                   borderWidth: 2,
                 }))}
-                isDarkTheme={isDarkTheme}
               />
 
               {/* 2. Memory Footprint Overlay */}
@@ -747,7 +730,6 @@ const [windowMs, setWindowMs] = useState(30_000);
                   fill: false,
                   borderWidth: 2,
                 }))}
-                isDarkTheme={isDarkTheme}
               />
 
               {/* 3. Disk I/O Rate Overlay */}
@@ -764,7 +746,6 @@ const [windowMs, setWindowMs] = useState(30_000);
                   fill: false,
                   borderWidth: 2,
                 }))}
-                isDarkTheme={isDarkTheme}
               />
 
               {/* 4. Concurrency & Thread Density Overlay */}
@@ -781,7 +762,6 @@ const [windowMs, setWindowMs] = useState(30_000);
                   fill: false,
                   borderWidth: 2,
                 }))}
-                isDarkTheme={isDarkTheme}
               />
             </div>
           )}
@@ -853,7 +833,6 @@ const [windowMs, setWindowMs] = useState(30_000);
                           },
                         ]}
                         heightClass="h-[220px]"
-                        isDarkTheme={isDarkTheme}
                       />
 
                       <MetricCard
@@ -873,7 +852,6 @@ const [windowMs, setWindowMs] = useState(30_000);
                           },
                         ]}
                         heightClass="h-[200px]"
-                        isDarkTheme={isDarkTheme}
                       />
                     </div>
                   </div>

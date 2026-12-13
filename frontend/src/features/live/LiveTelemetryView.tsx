@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Download, Info, Maximize2, Minimize2, Pause, Play, Square, X } from 'lucide-react';
-import type { BenchmarkSession, ProcessInfo, TelemetrySample } from '../types';
-import { addSessionAnnotation } from '../api';
-import { AppIcon } from './AppIcon';
-import { TraceChart } from './TraceChart';
-import { TargetPicker } from './live/TargetPicker';
-import { buildResources, sampleTime, type History, type Resource, type Stat } from './live/resources';
-import { useSystemDetails } from './live/useSystemDetails';
-import { useProcessFacts } from './live/useProcessFacts';
-import { exportLive } from './live/exporting';
+import type { BenchmarkSession, ProcessInfo, TelemetrySample } from '../../types';
+import { addSessionAnnotation } from '../../api';
+import { AppIcon } from '../../components/AppIcon';
+import { TraceChart } from '../../components/TraceChart';
+import { TargetPicker } from './TargetPicker';
+import { buildResources, sampleTime, type History, type Resource, type Stat } from './resources';
+import { useSystemDetails } from './useSystemDetails';
+import { useProcessFacts } from './useProcessFacts';
+import { exportLive } from './exporting';
 
 interface LiveTelemetryViewProps {
   activeSession: BenchmarkSession | null;

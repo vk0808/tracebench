@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { fetchCrashWatch, fetchMemorySnapshot, getDumpDownloadUrl, startCrashWatch, stopCrashWatch } from '../api';
-import type { CrashWatch, MemorySnapshot, StackFrame } from '../types';
-import { formatBytes } from '../utils/formatters';
+import { fetchCrashWatch, fetchMemorySnapshot, getDumpDownloadUrl, startCrashWatch, stopCrashWatch } from '../../api';
+import type { CrashWatch, MemorySnapshot, StackFrame } from '../../types';
+import { formatBytes } from '../../utils/formatters';
 
 const PANEL = 'rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900';
 const BUTTON = 'rounded-lg border border-slate-200 px-3 py-1.5 text-[13px] font-semibold cursor-pointer hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800';

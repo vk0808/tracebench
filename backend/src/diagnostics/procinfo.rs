@@ -38,7 +38,7 @@ pub use win::process_facts;
 #[cfg(windows)]
 mod win {
     use super::ProcessFacts;
-    use crate::proctree::{snapshot_processes, tree_of};
+    use crate::telemetry::proctree::{snapshot_processes, tree_of};
 
     #[repr(C)]
     #[derive(Default)]

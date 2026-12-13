@@ -1,5 +1,5 @@
 import type { ProcessFacts, SystemDetails, TelemetrySample } from '../../types';
-import type { TraceSeries } from '../TraceChart';
+import type { TraceSeries } from '../../components/TraceChart';
 import { formatBytes, formatBytesRate, formatCount, formatCpu } from '../../utils/formatters';
 
 export const TRACE = {

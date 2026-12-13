@@ -2,9 +2,8 @@ import {
   BenchmarkSession,
   ComparisonResult,
   DetailedProcessStack,
-  DumpFileInfo,
-  HardwareSystemInfo,
-  ProcessFacts, SystemDetails,
+  ProcessFacts,
+  SystemDetails,
   DevicePoint,
   CrashWatch,
   MemorySnapshot,
@@ -104,13 +103,6 @@ export async function fetchSessions(): Promise<BenchmarkSession[]> {
   if (!res.ok) throw new Error('Failed to list sessions');
   const data = await res.json();
   return data.sessions || [];
-}
-
-export async function fetchSessionDetails(sessionId: string): Promise<BenchmarkSession> {
-  const res = await fetch(`${API_BASE}/api/sessions/${sessionId}`);
-  if (!res.ok) throw new Error('Failed to fetch session details');
-  const data = await res.json();
-  return data.session;
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
@@ -281,26 +273,8 @@ export async function stopDiagnosticFlight(pid: number): Promise<DiagnosticFligh
   return await res.json();
 }
 
-export async function fetchDiagnosticFlightStatus(pid: number): Promise<{ recording: boolean; elapsed_seconds?: number; samples_collected?: number }> {
-  const res = await fetch(`${API_BASE}/api/process/${pid}/flight/status`);
-  if (!res.ok) throw new Error('Failed to fetch flight status');
-  return await res.json();
-}
-
-export async function fetchDumps(): Promise<{ dumps: DumpFileInfo[] }> {
-  const res = await fetch(`${API_BASE}/api/dumps`);
-  if (!res.ok) throw new Error('Failed to list dumps');
-  return await res.json();
-}
-
 export function getDumpDownloadUrl(filename: string): string {
   return `${API_BASE}/api/dumps/${encodeURIComponent(filename)}/download`;
-}
-
-export async function fetchHardwareInfo(): Promise<HardwareSystemInfo> {
-  const res = await fetch(`${API_BASE}/api/system/hardware`);
-  if (!res.ok) throw new Error('Failed to fetch hardware information');
-  return await res.json();
 }
 
 /** null once the process has exited */

@@ -1,4 +1,4 @@
-import type { ProcessInfo } from '../types';
+import type { ProcessInfo } from '../../types';
 
 export interface ProcessGroup {
   /** The process actions apply to; its tree is what recording it measures. */
