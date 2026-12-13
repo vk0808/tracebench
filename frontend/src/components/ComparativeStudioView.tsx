@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { ProcessInfo, TelemetrySample, BenchmarkSession, ComparisonResult } from '../types';
-import { fetchSessions, compareSessions, setMonitoredTargets } from '../api';
+import { fetchSessions, compareSessions } from '../api';
 import { MetricCard } from './MetricCard';
 import { AppIcon } from './AppIcon';
 import {
@@ -58,12 +58,14 @@ interface ComparativeStudioViewProps {
   processes: ProcessInfo[];
   samplesByPid: Record<number, TelemetrySample[]>;
   isDarkTheme?: boolean;
+  onTargetsChange: (pids: number[]) => void;
 }
 
 const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
   processes,
   samplesByPid,
   isDarkTheme = true,
+  onTargetsChange,
 }) => {
   // Mode toggle: Live Running Apps vs Saved Benchmark Traces
   const [mode, setMode] = useState<'live' | 'historical'>('live');
@@ -153,9 +155,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
     const pids = apps.map((a) => a.pid);
     localStorage.setItem('tb_compared_apps', JSON.stringify(apps));
     localStorage.setItem('tb_compared_pids', JSON.stringify(pids));
-    setMonitoredTargets(pids.length > 0 ? pids : [0]).catch((err) =>
-      console.error('Failed to update monitored targets:', err)
-    );
+    onTargetsChange(pids);
   };
 
   const handleAddApp = (proc: ProcessInfo) => {
@@ -367,7 +367,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
   return (
     <div className="space-y-4 w-full">
       {/* Top Header, Mode Switcher & View Layout Switcher */}
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
@@ -444,7 +444,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
       {mode === 'live' ? (
         <>
           {/* Compared Apps Selection & Management Strip */}
-          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                 Active Comparative Candidates ({comparedApps.length})
@@ -497,7 +497,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
                       {colorPickerPid === app.pid && (
                         <div
                           onClick={(e) => e.stopPropagation()}
-                          className="absolute top-full left-0 mt-2 p-2.5 bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl z-50 w-48 animate-in fade-in zoom-in-95"
+                          className="absolute top-full left-0 mt-2 p-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl z-50 w-48 animate-in fade-in zoom-in-95"
                         >
                           <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5 font-mono">Trace Color</div>
                           <div className="grid grid-cols-4 gap-1.5 mb-2">
@@ -562,7 +562,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
           </div>
 
           {/* Time Window Presets & Historical Timeline Scrubber Bar */}
-          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
             <div className="flex items-center gap-2 shrink-0">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                 Buffer:
@@ -717,7 +717,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
                 return (
                   <div
                     key={app.pid}
-                    className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4"
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4"
                   >
                     {/* App Card Header */}
                     <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800/80">
@@ -805,7 +805,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
           )}
 
           {/* STABLE, NON-FLICKERING Performance Comparison Table */}
-          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs">
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider mb-4 flex items-center gap-2">
               <Award size={16} className="text-amber-500" />
               Live Comparative Resource Footprint & Telemetry Matrix
@@ -877,7 +877,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
         </>
       ) : (
         /* Historical SQLite Benchmark Traces Comparison */
-        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-6">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">
@@ -962,7 +962,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
       {/* Add App to Compare Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col max-h-[80vh] animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col max-h-[80vh] animate-in fade-in zoom-in-95 duration-150">
             {/* Modal Header */}
             <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">

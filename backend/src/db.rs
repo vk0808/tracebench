@@ -414,6 +414,7 @@ impl Database {
         let mut stmt = conn.prepare(query)?;
         let rows = stmt.query_map(params![session_id, start_ms, end_ms], |row| {
             Ok(TelemetrySample {
+                wall_clock_ms: 0,
                 sample_id: row.get(0)?,
                 session_id: row.get(1)?,
                 timestamp_ms: row.get(2)?,

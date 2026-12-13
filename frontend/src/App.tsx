@@ -5,7 +5,6 @@ import {
   fetchProcesses,
   fetchRecentHistory,
   fetchSessions,
-  selectMonitoredProcess,
   setMonitoredTargets,
   startBenchmarkSession,
   stopBenchmarkSession,
@@ -82,7 +81,7 @@ export const App: React.FC = () => {
   const [sessions, setSessions] = useState<BenchmarkSession[]>([]);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
 
-  // Multi-PID Sample Cache (Stores last 3600 samples = 6 minutes of 100ms ticks per PID)
+  // Multi-PID sample cache (up to 3600 samples per PID)
   const [samplesByPid, setSamplesByPid] = useState<Record<number, TelemetrySample[]>>({});
 
   // Target Selection State (Default PID 0 = Entire System, persisted in localStorage)
@@ -112,27 +111,22 @@ export const App: React.FC = () => {
     }
   }, [detailsPid]);
 
-  // Synchronize backend monitoring target whenever active tab, target, or details change
+  const [comparedPids, setComparedPids] = useState<number[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('tb_compared_pids') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // App is the only writer of the backend's monitored targets; views must not overwrite each other's
   useEffect(() => {
-    let pidsToMonitor = [selectedPid];
-    if (activeTab === 'compare') {
-      try {
-        const saved = localStorage.getItem('tb_compared_pids');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            pidsToMonitor = Array.from(new Set([...pidsToMonitor, ...parsed]));
-          }
-        }
-      } catch {}
-    }
-
-    if (activeTab === 'process_details' && detailsPid !== null) {
-      pidsToMonitor = Array.from(new Set([...pidsToMonitor, detailsPid]));
-    }
-
-    setMonitoredTargets(pidsToMonitor).catch(() => {});
-  }, [activeTab, selectedPid, detailsPid]);
+    const targets = new Set([selectedPid]);
+    if (activeTab === 'compare') comparedPids.forEach((p) => targets.add(p));
+    if (activeTab === 'process_details' && detailsPid !== null) targets.add(detailsPid);
+    setMonitoredTargets([...targets]).catch(() => {});
+  }, [activeTab, selectedPid, detailsPid, comparedPids]);
 
   // Modal States
   const [showRecordSetup, setShowRecordSetup] = useState<boolean>(false);
@@ -144,7 +138,7 @@ export const App: React.FC = () => {
   // Initial Load & Subscriptions
   useEffect(() => {
     // 0. Enforce official title and favicon
-    document.title = 'TraceBench — Cross-Platform Process & Benchmark Profiler';
+    document.title = 'TraceBench';
     const link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
     if (link) {
       link.href = '/favicon.svg';
@@ -226,14 +220,10 @@ export const App: React.FC = () => {
 
     const unsubscribe = subscribeWebSocket(
       (sample) => {
-        const enrichedSample: TelemetrySample = {
-          ...sample,
-          wall_clock_ms: Date.now(),
-        };
-        pendingSamples.push(enrichedSample);
+        pendingSamples.push(sample);
         if (!flushTimer) {
-          // 250ms UI batching (4 Hz visual cadence) keeps Chart.js & React CPU minimal while preserving every 100ms sample
-          const delay = document.hidden ? 1000 : 250;
+          // Repaint at most twice a second; recordings still receive every 100ms sample
+          const delay = document.hidden ? 2000 : 500;
           flushTimer = setTimeout(flushBatch, delay);
         }
       },
@@ -262,7 +252,6 @@ export const App: React.FC = () => {
   // Ensure monitored target is active in engine and continuous history is synced when switching back to telemetry
   useEffect(() => {
     if (activeTab === 'telemetry') {
-      selectMonitoredProcess(selectedPid).catch(() => {});
       fetchRecentHistory([selectedPid])
         .then((history) => {
           if (history[selectedPid] && history[selectedPid].length > 0) {
@@ -287,7 +276,7 @@ export const App: React.FC = () => {
       .catch((err) => console.error('Failed to refresh sessions:', err));
   };
 
-  const handleSelectTargetPid = async (pid: number) => {
+  const handleSelectTargetPid = (pid: number) => {
     if (replaySession) {
       setReplaySession(null);
     }
@@ -298,7 +287,6 @@ export const App: React.FC = () => {
       const p = processes.find((proc) => proc.pid === pid);
       setSelectedName(p ? p.name : `Process #${pid}`);
     }
-    await selectMonitoredProcess(pid);
   };
 
   const handleOpenProcessDetails = (pid: number) => {
@@ -376,9 +364,8 @@ export const App: React.FC = () => {
   const liveTargetSamples = samplesByPid[selectedPid] || [];
 
   return (
-    <div className="min-h-screen flex flex-col font-sans bg-slate-50 dark:bg-[#060911] text-slate-900 dark:text-slate-100 transition-colors duration-150">
-      {/* Clean Header Bar: Removed 100ms pill and Rust core pill from dashboard as requested */}
-      <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#090d16]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <header className="sticky top-0 z-40 flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-slate-200 bg-white px-4 py-2 dark:border-slate-800 dark:bg-slate-900">
         {/* Brand */}
         <div className="flex items-center gap-3">
           <div className="h-8 w-8 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-xs">
@@ -395,7 +382,7 @@ export const App: React.FC = () => {
         <nav
           role="tablist"
           aria-label="Primary Navigation"
-          className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900/90 p-1 rounded-xl border border-slate-200 dark:border-slate-800/80 text-xs font-semibold overflow-x-auto max-w-full"
+          className="order-last flex w-full items-center gap-1 overflow-x-auto text-[13px] font-semibold md:order-none md:w-auto"
         >
           <button
             role="tab"
@@ -403,7 +390,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('telemetry')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'telemetry'
-                ? 'bg-blue-600 text-white shadow-xs'
+                ? 'bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -417,7 +404,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('explorer')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'explorer' || activeTab === 'process_details'
-                ? 'bg-blue-600 text-white shadow-xs'
+                ? 'bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -434,7 +421,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('compare')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'compare'
-                ? 'bg-blue-600 text-white shadow-xs'
+                ? 'bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -448,7 +435,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('history')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'history'
-                ? 'bg-blue-600 text-white shadow-xs'
+                ? 'bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -465,7 +452,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('about')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition cursor-pointer select-none whitespace-nowrap ${
               activeTab === 'about'
-                ? 'bg-blue-600 text-white shadow-xs'
+                ? 'bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -475,12 +462,12 @@ export const App: React.FC = () => {
         </nav>
 
         {/* Right Status & Utility Bar */}
-        <div className="flex items-center gap-2.5">
+        <div className="ml-auto flex items-center gap-2.5">
           {/* Active Recording Pill */}
           {activeSession && (
             <div className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 px-2.5 py-1 rounded-lg text-xs text-rose-700 dark:text-rose-300 font-mono font-bold animate-pulse">
               <span className="h-2 w-2 rounded-full bg-rose-500" />
-              <span>RECORDING (WAL)</span>
+              <span>Recording</span>
             </div>
           )}
 
@@ -497,7 +484,7 @@ export const App: React.FC = () => {
       </header>
 
       {/* Main Fluid Widescreen Content Area - Preserved views ensure zero chart freezing when switching tabs */}
-      <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-5">
+      <main className="w-full min-w-0 flex-1 px-3 py-3 sm:px-5">
         <div style={{ display: activeTab === 'telemetry' ? 'block' : 'none' }}>
           <LiveTelemetryView
             activeSession={activeSession}
@@ -510,7 +497,6 @@ export const App: React.FC = () => {
             onRequestStartRecord={() => handleRequestStartRecord(selectedPid, selectedName)}
             onStopRecording={handleStopRecord}
             onInspectProcess={handleOpenProcessDetails}
-            isDarkTheme={isDark}
             isActive={activeTab === 'telemetry'}
           />
         </div>
@@ -545,7 +531,7 @@ export const App: React.FC = () => {
               isDarkTheme={isDark}
             />
           ) : (
-            <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-10 shadow-xs max-w-xl mx-auto my-12 text-center space-y-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 shadow-xs max-w-xl mx-auto my-12 text-center space-y-4">
               <h2 className="text-sm font-bold text-slate-800 dark:text-slate-200">
                 No Process Selected for Inspection
               </h2>
@@ -566,6 +552,7 @@ export const App: React.FC = () => {
           <ComparativeStudioView
             processes={processes}
             samplesByPid={samplesByPid}
+            onTargetsChange={setComparedPids}
             isDarkTheme={isDark}
           />
         </div>

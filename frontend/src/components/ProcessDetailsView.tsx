@@ -125,7 +125,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
 
   if (loading) {
     return (
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center shadow-xs">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center shadow-xs">
         <div className="inline-block animate-spin rounded-full h-8 w-8 border-3 border-blue-600 border-t-transparent" />
         <p className="mt-3 text-xs font-mono text-slate-500">
           Reading process stack, ancestry tree and binary signatures...
@@ -136,7 +136,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
 
   if (error || !stack) {
     return (
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-10 shadow-xs max-w-xl mx-auto my-12 text-center space-y-5 animate-in fade-in">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 shadow-xs max-w-xl mx-auto my-12 text-center space-y-5 animate-in fade-in">
         <div className="w-14 h-14 rounded-2xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800/80 mx-auto flex items-center justify-center shadow-xs">
           <Activity size={24} />
         </div>
@@ -172,7 +172,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
   return (
     <div className="space-y-4 w-full animate-in fade-in duration-150">
       {/* Top Navigation & Action Banner */}
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <button
             onClick={onBack}
@@ -267,7 +267,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
             </button>
 
             {showDumpMenu && (
-              <div className="absolute right-0 top-full mt-1.5 z-50 w-52 bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl p-1.5 text-xs font-mono animate-in fade-in zoom-in-95">
+              <div className="absolute right-0 top-full mt-1.5 z-50 w-52 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl p-1.5 text-xs font-mono animate-in fade-in zoom-in-95">
                 <button
                   onClick={() => handleCaptureDump(false)}
                   className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition text-slate-800 dark:text-slate-200"
@@ -298,7 +298,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
 
       {/* Primary 4-Card Overview */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono block">
             Active Threads
           </span>
@@ -310,7 +310,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
           </span>
         </div>
 
-        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono block">
             Open Handles / FDs
           </span>
@@ -322,7 +322,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
           </span>
         </div>
 
-        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono block">
             Child Subprocesses
           </span>
@@ -334,7 +334,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
           </span>
         </div>
 
-        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono block">
             Parent Process
           </span>
@@ -351,7 +351,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Left Column: Executable & Launch Metadata */}
         <div className="space-y-4">
-          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
               <Terminal size={14} className="text-blue-500" />
               Executable & Binary Signature
@@ -434,7 +434,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
 
         {/* Right Column: Child Process Family Tree */}
         <div className="space-y-4">
-          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
                 <Layers size={14} className="text-indigo-500" />
@@ -481,7 +481,7 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
       </div>
 
       {/* Captured Environment Variables Table */}
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-3">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
             <ShieldCheck size={14} className="text-emerald-500" />

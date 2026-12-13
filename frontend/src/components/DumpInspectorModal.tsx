@@ -42,7 +42,7 @@ export const DumpInspectorModal: React.FC<DumpInspectorModalProps> = ({ dumpResu
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-900/30">
           <div className="flex items-center gap-3">
@@ -73,25 +73,25 @@ export const DumpInspectorModal: React.FC<DumpInspectorModalProps> = ({ dumpResu
 
         {/* Diagnostic Stat Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-5 sm:px-6 bg-slate-50 dark:bg-[#070b14] border-b border-slate-200 dark:border-slate-800 text-xs font-mono">
-          <div className="bg-white dark:bg-[#0c1220] p-3 rounded-xl border border-slate-200 dark:border-slate-800/80">
+          <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800/80">
             <span className="text-[10px] text-slate-400 uppercase font-bold block">Dump Size</span>
             <span className="text-sm font-bold text-slate-900 dark:text-white">
               {formatBytes(dumpResult.file_size_bytes)}
             </span>
           </div>
-          <div className="bg-white dark:bg-[#0c1220] p-3 rounded-xl border border-slate-200 dark:border-slate-800/80">
+          <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800/80">
             <span className="text-[10px] text-slate-400 uppercase font-bold block">Threads Captured</span>
             <span className="text-sm font-bold text-blue-600 dark:text-blue-400">
               {dumpResult.threads_captured} Threads
             </span>
           </div>
-          <div className="bg-white dark:bg-[#0c1220] p-3 rounded-xl border border-slate-200 dark:border-slate-800/80">
+          <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800/80">
             <span className="text-[10px] text-slate-400 uppercase font-bold block">Modules Loaded</span>
             <span className="text-sm font-bold text-purple-600 dark:text-purple-400">
               {dumpResult.modules_captured} Binaries
             </span>
           </div>
-          <div className="bg-white dark:bg-[#0c1220] p-3 rounded-xl border border-slate-200 dark:border-slate-800/80">
+          <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800/80">
             <span className="text-[10px] text-slate-400 uppercase font-bold block">SHA256 Checksum</span>
             <button
               onClick={() => copyToClipboard(dumpResult.sha256_hash, 'sha256')}

@@ -50,6 +50,9 @@ pub struct TelemetrySample {
     pub sample_id: i64,
     pub session_id: String,
     pub timestamp_ms: i64,
+    /// Unix epoch milliseconds when the sample was taken (0 for samples loaded from the database).
+    #[serde(default)]
+    pub wall_clock_ms: i64,
     pub pid: u32,
     pub is_foreground: bool,
     pub cpu_user_pct: f32,

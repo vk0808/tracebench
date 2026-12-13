@@ -263,7 +263,7 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
   return (
     <div className="space-y-4 w-full animate-in fade-in duration-150">
       {/* Top Banner & Search Filter Ribbon */}
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
@@ -382,7 +382,7 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
 
       {/* Primary Clean Data Table View */}
       {filteredSessions.length === 0 ? (
-        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center text-slate-400 space-y-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center text-slate-400 space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-850 flex items-center justify-center mx-auto text-slate-400">
             <FileText size={24} />
           </div>
@@ -396,7 +396,7 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
           </p>
         </div>
       ) : (
-        <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs font-mono">
               <thead className="bg-slate-50 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 text-slate-500 uppercase text-[10px] tracking-wider">
@@ -544,7 +544,7 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
       {/* Dedicated Trace Detail Inspector Modal */}
       {inspectorSession && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-          <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-3xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
             {/* Modal Header */}
             <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-900/40">
               <div className="flex items-center gap-3">
@@ -714,7 +714,7 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div className="bg-white dark:bg-[#0c1220] p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                    <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
                       <span className="text-[10px] text-slate-400 uppercase font-bold block">
                         Test Purpose &amp; Goal
                       </span>
@@ -723,7 +723,7 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
                       </p>
                     </div>
 
-                    <div className="bg-white dark:bg-[#0c1220] p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                    <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
                       <span className="text-[10px] text-slate-400 uppercase font-bold block">
                         Environment Conditions
                       </span>

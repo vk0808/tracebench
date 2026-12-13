@@ -299,6 +299,11 @@ unsafe fn enable_debug_privilege() {
     }
 }
 
+/// Live view cadence (~2 Hz); recordings keep every 100ms tick.
+const LIVE_EMIT_INTERVAL: Duration = Duration::from_millis(480);
+/// 10 minutes of live history at the live cadence.
+const LIVE_HISTORY_LEN: usize = 1200;
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NetworkTotals {
     pub total_rx: u64,
@@ -442,6 +447,25 @@ fn get_process_memory_detail(pid: u32) -> Option<ProcMemDetail> {
             page_faults: c.PageFaultCount as u64,
         })
     }
+}
+
+/// sysinfo leaves the path empty for processes discovered after startup; ask Windows directly.
+fn process_image_path(pid: u32) -> String {
+    #[cfg(windows)]
+    unsafe {
+        let handle = win32_ffi::OpenProcess(win32_ffi::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle != 0 {
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = win32_ffi::QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+            win32_ffi::CloseHandle(handle);
+            if ok != 0 {
+                return String::from_utf16_lossy(&buf[..len as usize]);
+            }
+        }
+    }
+    let _ = pid;
+    String::new()
 }
 
 /// Cumulative (kernel, user) CPU time of a process in 100ns units.
@@ -691,37 +715,45 @@ pub fn detect_gpu_adapter_name() -> String {
     {
         use std::ffi::OsString;
         use std::os::windows::ffi::OsStringExt;
-        unsafe {
-            let subkey: Vec<u16> = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000\0"
-                .encode_utf16()
-                .collect();
-            let mut h_key: isize = 0;
-            if win32_ffi::RegOpenKeyExW(0x80000002u32 as isize, subkey.as_ptr(), 0, 0x20019, &mut h_key) == 0 {
-                let val_name: Vec<u16> = "DriverDesc\0".encode_utf16().collect();
-                let mut data = [0u8; 512];
-                let mut data_len: u32 = 512;
-                let mut val_type: u32 = 0;
-                let res = win32_ffi::RegQueryValueExW(
-                    h_key,
-                    val_name.as_ptr(),
-                    std::ptr::null_mut(),
-                    &mut val_type,
-                    data.as_mut_ptr(),
-                    &mut data_len,
-                );
-                win32_ffi::RegCloseKey(h_key);
-                if res == 0 && data_len >= 2 {
-                    let u16_slice = std::slice::from_raw_parts(data.as_ptr() as *const u16, (data_len / 2) as usize);
-                    let clean_len = u16_slice.iter().position(|&c| c == 0).unwrap_or(u16_slice.len());
-                    let desc = OsString::from_wide(&u16_slice[..clean_len]).to_string_lossy().trim().to_string();
-                    if !desc.is_empty() {
-                        return desc;
+        for index in 0..16 {
+            unsafe {
+                let subkey: Vec<u16> = format!("SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e968-e325-11ce-bfc1-08002be10318}}\\{:04}\0", index)
+                    .encode_utf16()
+                    .collect();
+                let mut h_key: isize = 0;
+                if win32_ffi::RegOpenKeyExW(0x80000002u32 as isize, subkey.as_ptr(), 0, 0x20019, &mut h_key) == 0 {
+                    let val_name: Vec<u16> = "DriverDesc\0".encode_utf16().collect();
+                    let mut data = [0u8; 512];
+                    let mut data_len: u32 = 512;
+                    let mut val_type: u32 = 0;
+                    let res = win32_ffi::RegQueryValueExW(
+                        h_key,
+                        val_name.as_ptr(),
+                        std::ptr::null_mut(),
+                        &mut val_type,
+                        data.as_mut_ptr(),
+                        &mut data_len,
+                    );
+                    win32_ffi::RegCloseKey(h_key);
+                    if res == 0 && data_len >= 2 {
+                        let u16_slice = std::slice::from_raw_parts(data.as_ptr() as *const u16, (data_len / 2) as usize);
+                        let clean_len = u16_slice.iter().position(|&c| c == 0).unwrap_or(u16_slice.len());
+                        let desc = OsString::from_wide(&u16_slice[..clean_len]).to_string_lossy().trim().to_string();
+                        if !desc.is_empty() && !desc.starts_with("Microsoft") {
+                            return desc;
+                        }
                     }
                 }
             }
         }
     }
     "System GPU Adapter".to_string()
+}
+
+/// NDIS lightweight-filter interfaces are named "<adapter>-<filter driver>-0000".
+pub fn is_filter_interface(name: &str) -> bool {
+    name.rsplit_once('-')
+        .is_some_and(|(_, tail)| tail.len() == 4 && tail.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub fn classify_interface(name: &str) -> &'static str {
@@ -859,7 +891,7 @@ impl TelemetryEngine {
         let mut networks = Networks::new_with_refreshed_list();
         networks.refresh();
         let mut init_totals = NetworkTotals::default();
-        for (iface, data) in networks.iter() {
+        for (iface, data) in networks.iter().filter(|(n, _)| !is_filter_interface(n)) {
             let rx = data.total_received();
             let tx = data.total_transmitted();
             let kind = classify_interface(iface);
@@ -912,6 +944,8 @@ impl TelemetryEngine {
             serial_ports_cache,
             active_flight_recordings: Arc::new(RwLock::new(HashMap::new())),
         };
+
+        engine.details.ensure_static_loading();
 
         let engine_active = engine.clone();
         crate::details::start_sampler(
@@ -1012,21 +1046,23 @@ impl TelemetryEngine {
         }
     }
 
+    pub fn serial_ports(&self) -> Vec<String> {
+        let now = Instant::now();
+        let cached = self.serial_ports_cache.read();
+        if now.duration_since(cached.0).as_secs() < 10 {
+            cached.1.clone()
+        } else {
+            drop(cached);
+            let fresh = get_system_serial_ports();
+            let mut write_guard = self.serial_ports_cache.write();
+            *write_guard = (now, fresh.clone());
+            fresh
+        }
+    }
+
     pub fn get_hardware_system_info(&self) -> HardwareSystemInfo {
         self.details.ensure_static_loading();
-        let serial_ports = {
-            let now = Instant::now();
-            let cached = self.serial_ports_cache.read();
-            if now.duration_since(cached.0).as_secs() < 10 {
-                cached.1.clone()
-            } else {
-                drop(cached);
-                let fresh = get_system_serial_ports();
-                let mut write_guard = self.serial_ports_cache.write();
-                *write_guard = (now, fresh.clone());
-                fresh
-            }
-        };
+        let serial_ports = self.serial_ports();
         let mut network_interfaces = Vec::new();
 
         {
@@ -1034,7 +1070,7 @@ impl TelemetryEngine {
             let net_guard = self.net_metrics.read();
             let per_iface = self.per_iface_metrics.read();
             let rates = net_guard.2;
-            for (name, data) in net.iter() {
+            for (name, data) in net.iter().filter(|(n, _)| !is_filter_interface(n)) {
                 let iface_type = self.details.classify(name).to_string();
                 let (rx_rate, tx_rate) = if let Some(&(r, t)) = per_iface.2.get(name) {
                     (r, t)
@@ -1696,7 +1732,8 @@ impl TelemetryEngine {
                         let exe = proc
                             .exe()
                             .map(|p| p.to_string_lossy().to_string())
-                            .unwrap_or_default();
+                            .filter(|p| !p.is_empty())
+                            .unwrap_or_else(|| process_image_path(p_u32));
                         let f_name = resolve_friendly_app_name(&proc.name().to_string_lossy());
                         (f_name, exe, cmd)
                     })
@@ -2030,6 +2067,8 @@ impl TelemetryEngine {
         let mut cached_fg_pid: Option<u32> = None;
         let mut sys_times_window: VecDeque<(Instant, (u64, u64, u64))> = VecDeque::with_capacity(16);
         let mut cached_os_cpu: (f32, f32, f32) = (0.0, 0.0, 0.0); // (total, user, kernel)
+        let mut os_cpu_ready = !cfg!(windows);
+        let mut last_emit: HashMap<u32, Instant> = HashMap::new();
         let mut cached_tree_private_ws: HashMap<u32, u64> = HashMap::new();
         let mut cached_tree_fault_rate: HashMap<u32, u32> = HashMap::new();
         let mut prev_tree_faults: HashMap<u32, (Instant, u64)> = HashMap::new();
@@ -2263,6 +2302,7 @@ impl TelemetryEngine {
                     }
                     if sys_times_window.len() >= 2 {
                         cached_os_cpu = compute_windows_cpu_breakdown(sys_times_window[0].1, curr);
+                        os_cpu_ready = true;
                     }
                     *self.pdh_os_cpu.write() = Some(cached_os_cpu);
                 }
@@ -2294,7 +2334,7 @@ impl TelemetryEngine {
                     net_guard.refresh();
                     let mut cur_totals = NetworkTotals::default();
                     let mut cur_per_iface: HashMap<String, (u64, u64)> = HashMap::new();
-                    for (iface, data) in net_guard.iter() {
+                    for (iface, data) in net_guard.iter().filter(|(n, _)| !is_filter_interface(n)) {
                         let rx = data.total_received();
                         let tx = data.total_transmitted();
                         cur_per_iface.insert(iface.clone(), (rx, tx));
@@ -2366,6 +2406,9 @@ impl TelemetryEngine {
             };
 
             for &target_pid in &target_pids {
+                if target_pid == 0 && !os_cpu_ready {
+                    continue;
+                }
                 let sample = if target_pid == 0 {
                     #[cfg(windows)]
                     let (_proc_count, thread_count, handle_count, commit_bytes) = if sample_counter % 10 == 1 || cached_global_threads == 0 {
@@ -2389,6 +2432,7 @@ impl TelemetryEngine {
                         sample_id: 0,
                         session_id: session_id.clone(),
                         timestamp_ms: now_ms,
+                        wall_clock_ms: Utc::now().timestamp_millis(),
                         pid: 0,
                         is_foreground: false,
                         cpu_user_pct: cpu_user,
@@ -2467,6 +2511,7 @@ impl TelemetryEngine {
                         sample_id: 0,
                         session_id: session_id.clone(),
                         timestamp_ms: now_ms,
+                        wall_clock_ms: Utc::now().timestamp_millis(),
                         pid: target_pid,
                         is_foreground: is_tree_foreground,
                         cpu_user_pct: cpu_usr.max(0.0),
@@ -2494,23 +2539,28 @@ impl TelemetryEngine {
                     }
                 };
 
+                let mut high_rate = is_recording;
                 {
                     let mut flights = self.active_flight_recordings.write();
                     if let Some((_, _, ref mut flight_samples)) = flights.get_mut(&target_pid) {
                         flight_samples.push(sample.clone());
+                        high_rate = true;
                     }
                 }
 
-                {
-                    let mut hist = self.live_sample_history.write();
-                    let queue = hist.entry(target_pid).or_insert_with(|| VecDeque::with_capacity(300));
-                    queue.push_back(sample.clone());
-                    if queue.len() > 300 {
-                        queue.pop_front();
+                let due = last_emit.get(&target_pid).map_or(true, |t| t.elapsed() >= LIVE_EMIT_INTERVAL);
+                if high_rate || due {
+                    last_emit.insert(target_pid, Instant::now());
+                    {
+                        let mut hist = self.live_sample_history.write();
+                        let queue = hist.entry(target_pid).or_insert_with(|| VecDeque::with_capacity(LIVE_HISTORY_LEN));
+                        queue.push_back(sample.clone());
+                        if queue.len() > LIVE_HISTORY_LEN {
+                            queue.pop_front();
+                        }
                     }
+                    let _ = self.sample_broadcaster.send(sample.clone());
                 }
-
-                let _ = self.sample_broadcaster.send(sample.clone());
 
                 if is_recording && target_pid == record_pid {
                     let mut should_flush = false;

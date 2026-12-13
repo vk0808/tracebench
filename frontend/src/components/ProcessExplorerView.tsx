@@ -102,7 +102,7 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
   return (
     <div className="space-y-4 w-full">
       {/* Search & Filter Bar */}
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row gap-4 items-center justify-between">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row gap-4 items-center justify-between">
         {/* Search Input */}
         <div className="relative w-full md:w-96">
           <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} aria-hidden="true" />
@@ -175,16 +175,11 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
       </div>
 
       {/* Full-Width Process Table with Real App Logos */}
-      <div className="bg-white dark:bg-[#0c1220] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden w-full">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden w-full">
         <div className="overflow-x-auto w-full">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider font-mono">
-                <th className="py-3 px-4">
-                  <button onClick={() => handleSort('state')} className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer">
-                    State {renderSortIcon('state')}
-                  </button>
-                </th>
                 <th className="py-3 px-4">
                   <button onClick={() => handleSort('name')} className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer">
                     Application &amp; PID {renderSortIcon('name')}
@@ -212,7 +207,7 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs">
               {displayedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                  <td colSpan={6} className="py-8 text-center text-slate-400">
                     No active processes matching the criteria
                   </td>
                 </tr>
@@ -224,20 +219,6 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                       className="hover:bg-slate-50 dark:hover:bg-slate-900/50 transition-colors group cursor-pointer"
                       onClick={() => onSelectProcessForInspect(proc.pid)}
                     >
-                      {/* State Badge */}
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        {proc.is_foreground ? (
-                          <span className="inline-flex items-center gap-1.5 bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 text-[10px] px-2 py-0.5 rounded-full font-bold">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                            FOREGROUND
-                          </span>
-                        ) : (
-                          <span className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px] px-2 py-0.5 rounded-full font-medium">
-                            BACKGROUND
-                          </span>
-                        )}
-                      </td>
-
                       {/* Process Name with Real App Logo & PID */}
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-2.5">
@@ -245,8 +226,9 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                             <AppIcon name={proc.name} pid={proc.pid} size={18} />
                           </div>
                           <div>
-                            <div className="font-bold text-slate-900 dark:text-slate-100 group-hover:text-blue-500 transition">
+                            <div className="flex items-center gap-1.5 font-semibold text-[13px] text-slate-900 dark:text-slate-100">
                               {proc.name}
+                              {proc.is_foreground && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="Foreground window" />}
                             </div>
                             <div className="text-[10px] font-mono text-slate-400 font-normal">
                               PID {proc.pid}
@@ -257,10 +239,10 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
 
                       {/* Executable Path */}
                       <td
-                        className="py-3 px-4 font-mono text-[11px] text-slate-500 dark:text-slate-400 max-w-sm truncate"
+                        className="w-full max-w-0 truncate py-3 px-4 text-xs text-slate-500 dark:text-slate-400"
                         title={proc.executable_path}
                       >
-                        {proc.executable_path || '<Kernel Subsystem>'}
+                        {proc.executable_path || 'Path not accessible'}
                       </td>
 
                       {/* CPU Usage */}
@@ -348,7 +330,7 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                             title="Configure & Record Benchmark"
                           >
                             <Play size={11} fill="currentColor" aria-hidden="true" />
-                            Record Benchmark
+                            Record
                           </button>
                         </div>
                       </td>

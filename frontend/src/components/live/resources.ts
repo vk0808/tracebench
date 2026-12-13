@@ -1,0 +1,335 @@
+import type { SystemDetails, TelemetrySample } from '../../types';
+import type { TraceSeries } from '../TraceChart';
+import { formatBytes, formatBytesRate, formatCount, formatCpu } from '../../utils/formatters';
+
+export const TRACE = {
+  cpu: '#2f9fe0',
+  cpuKernel: '#e0607e',
+  memory: '#9b7be8',
+  disk: '#4fae6c',
+  diskWrite: '#c9a23c',
+  net: '#d9863a',
+  netSend: '#e2b35c',
+  gpu: '#c764b6',
+  threads: '#3fb0a8',
+};
+
+export interface Point {
+  t: number;
+  a: number;
+  b: number;
+}
+export type History = Record<string, Point[]>;
+
+export type Stat = [label: string, value: string];
+
+export interface Resource {
+  key: string;
+  name: string;
+  detail: string;
+  value: string;
+  color: string;
+  times: number[];
+  series: TraceSeries[];
+  max?: number;
+  format: (v: number) => string;
+  axis: string;
+  device?: string;
+  stats: Stat[];
+  specs: Stat[];
+  note?: string;
+}
+
+export const sampleTime = (s: TelemetrySample) => s.wall_clock_ms || s.timestamp_ms;
+
+const percent = (v: number) => `${v.toFixed(v > 0 && v < 10 ? 1 : 0)}%`;
+const ghz = (mhz: number) => (mhz > 0 ? `${(mhz / 1000).toFixed(2)} GHz` : '—');
+const cacheSize = (kb: number) => (kb <= 0 ? '—' : kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`);
+const gb = (b: number) => `${(b / 1024 ** 3).toFixed(1)} GB`;
+
+function bitRate(bytesPerSec: number): string {
+  const bits = bytesPerSec * 8;
+  if (bits >= 1e9) return `${(bits / 1e9).toFixed(1)} Gbps`;
+  if (bits >= 1e6) return `${(bits / 1e6).toFixed(1)} Mbps`;
+  return `${(bits / 1e3).toFixed(0)} Kbps`;
+}
+
+function uptime(secs: number): string {
+  const p = (n: number) => String(Math.floor(n)).padStart(2, '0');
+  return `${Math.floor(secs / 86400)}:${p((secs % 86400) / 3600)}:${p((secs % 3600) / 60)}:${p(secs % 60)}`;
+}
+
+interface Input {
+  samples: TelemetrySample[];
+  pid: number;
+  details: SystemDetails | null;
+  history: History;
+}
+
+export function buildResources({ samples, pid, details, history }: Input): Resource[] {
+  const last = samples[samples.length - 1];
+  const times = samples.map(sampleTime);
+  const pick = (f: (s: TelemetrySample) => number) => samples.map(f);
+  const system = pid === 0;
+  const d = system ? details : null;
+  const pending = d && !d.static_ready ? 'Reading…' : '—';
+
+  const out: Resource[] = [];
+  const cpuNow = last?.cpu_total_pct ?? 0;
+  const c = d?.cpu;
+  out.push({
+    key: 'cpu',
+    name: 'CPU',
+    detail: c?.speed_mhz ? `${percent(cpuNow)}  ${ghz(c.speed_mhz)}` : percent(cpuNow),
+    value: formatCpu(cpuNow),
+    color: TRACE.cpu,
+    times,
+    series: [
+      { label: 'Total', color: TRACE.cpu, values: pick((s) => s.cpu_total_pct), fill: true },
+      { label: 'Kernel', color: TRACE.cpuKernel, values: pick((s) => s.cpu_kernel_pct) },
+    ],
+    max: system ? 100 : undefined,
+    format: percent,
+    axis: system ? '% utilization' : '% of all logical processors',
+    device: c?.name,
+    stats: c
+      ? [
+          ['Utilization', percent(cpuNow)],
+          ['Speed', ghz(c.speed_mhz)],
+          ['Processes', c.processes.toLocaleString('en-US')],
+          ['Threads', c.threads.toLocaleString('en-US')],
+          ['Handles', c.handles.toLocaleString('en-US')],
+          ['Up time', uptime(c.uptime_secs)],
+        ]
+      : [
+          ['CPU', percent(cpuNow)],
+          ['User', percent(last?.cpu_user_pct ?? 0)],
+          ['Kernel', percent(last?.cpu_kernel_pct ?? 0)],
+          ...(system ? [] : ([['Processes in tree', String(last?.tree_process_count ?? 0)]] as Stat[])),
+        ],
+    specs: c
+      ? [
+          ['Base speed', ghz(c.base_speed_mhz)],
+          ['Sockets', String(c.sockets)],
+          ['Cores', String(c.cores || '—')],
+          ['Logical processors', String(c.logical_processors)],
+          ['Virtualization', c.virtualization == null ? pending : c.virtualization ? 'Enabled' : 'Disabled'],
+          ['L1 cache', c.l1_cache_kb ? cacheSize(c.l1_cache_kb) : pending],
+          ['L2 cache', c.l2_cache_kb ? cacheSize(c.l2_cache_kb) : pending],
+          ['L3 cache', c.l3_cache_kb ? cacheSize(c.l3_cache_kb) : pending],
+          ['Kernel time', percent(last?.cpu_kernel_pct ?? 0)],
+          ['Utility (frequency-scaled)', percent(c.utility_pct)],
+        ]
+      : [],
+    note: c
+      ? 'Utilization is busy time, which current Windows 11 Task Manager shows. Older builds show the frequency-scaled utility figure instead.'
+      : undefined,
+  });
+
+  const mem = last?.memory_rss_bytes ?? 0;
+  const m = d?.memory;
+  const total = m?.total_bytes ?? 0;
+  out.push({
+    key: 'memory',
+    name: 'Memory',
+    detail: total ? `${gb(mem)} of ${gb(total)} (${Math.round((mem / total) * 100)}%)` : formatBytes(mem),
+    value: formatBytes(mem),
+    color: TRACE.memory,
+    times,
+    series: [{ label: system ? 'In use' : 'Private working set', color: TRACE.memory, values: pick((s) => s.memory_rss_bytes), fill: true }],
+    max: system && total ? total : undefined,
+    format: formatBytes,
+    axis: system ? 'memory in use' : 'private working set',
+    device: m ? `${gb(total)}${m.memory_type !== 'Unknown' ? ` ${m.memory_type}` : ''}` : undefined,
+    stats: m
+      ? [
+          ['In use', gb(m.in_use_bytes)],
+          ['Available', gb(m.available_bytes)],
+          ['Committed', `${gb(m.committed_bytes)} / ${gb(m.commit_limit_bytes)}`],
+          ['Cached', gb(m.cached_bytes)],
+          ['Paged pool', formatBytes(m.paged_pool_bytes)],
+          ['Non-paged pool', formatBytes(m.nonpaged_pool_bytes)],
+        ]
+      : system
+        ? [['In use', formatBytes(mem)], ['Committed', formatBytes(last?.memory_vsz_bytes)]]
+        : [
+            ['Private working set', formatBytes(mem)],
+            ['Private commit', formatBytes(last?.memory_vsz_bytes)],
+            ['Page faults', `${formatCount(last?.page_faults_per_sec)}/s`],
+            ['Root process working set', formatBytes(last?.self_memory_rss_bytes)],
+          ],
+    specs: m
+      ? [
+          ['Speed', m.speed_mhz ? `${m.speed_mhz} MT/s` : pending],
+          ['Slots used', m.slots_used ? `${m.slots_used} of ${m.slots_total || m.slots_used}` : pending],
+          ['Form factor', d?.static_ready ? m.form_factor : pending],
+          ['Hardware reserved', d?.static_ready ? formatBytes(m.hardware_reserved_bytes) : pending],
+        ]
+      : [],
+  });
+
+  if (d) {
+    for (const disk of d.disks) {
+      const h = history[`disk:${disk.id}`] ?? [];
+      out.push({
+        key: `disk:${disk.id}`,
+        name: disk.label,
+        detail: [disk.media_type, percent(disk.active_time_pct)].filter(Boolean).join('  '),
+        value: percent(disk.active_time_pct),
+        color: TRACE.disk,
+        times: h.map((p) => p.t),
+        series: [{ label: 'Active time', color: TRACE.disk, values: h.map((p) => p.a), fill: true }],
+        max: 100,
+        format: percent,
+        axis: '% active time',
+        device: disk.model,
+        stats: [
+          ['Active time', percent(disk.active_time_pct)],
+          ['Average response time', `${disk.avg_response_ms.toFixed(1)} ms`],
+          ['Read speed', formatBytesRate(disk.read_bytes_sec)],
+          ['Write speed', formatBytesRate(disk.write_bytes_sec)],
+        ],
+        specs: [
+          ['Capacity', disk.capacity_bytes ? gb(disk.capacity_bytes) : pending],
+          ['Formatted', disk.formatted_bytes ? gb(disk.formatted_bytes) : pending],
+          ['System disk', disk.is_system_disk ? 'Yes' : 'No'],
+          ['Page file', disk.has_page_file ? 'Yes' : 'No'],
+          ['Type', disk.media_type || pending],
+        ],
+      });
+    }
+    const rank = (n: SystemDetails['networks'][number]) => (n.connected ? 0 : 2) + (n.adapter_type === 'virtual' ? 1 : 0);
+    for (const n of [...d.networks].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))) {
+      const h = history[`net:${n.name}`] ?? [];
+      const kind = n.adapter_type === 'wifi' ? 'Wi-Fi' : n.adapter_type === 'virtual' ? 'Virtual' : 'Ethernet';
+      out.push({
+        key: `net:${n.name}`,
+        name: n.name,
+        detail: n.connected ? `S ${bitRate(n.send_bytes_sec)}  R ${bitRate(n.recv_bytes_sec)}` : 'Not connected',
+        value: bitRate(n.send_bytes_sec + n.recv_bytes_sec),
+        color: TRACE.net,
+        times: h.map((p) => p.t),
+        series: [
+          { label: 'Receive', color: TRACE.net, values: h.map((p) => p.b), fill: true },
+          { label: 'Send', color: TRACE.netSend, values: h.map((p) => p.a), dashed: true },
+        ],
+        format: bitRate,
+        axis: 'throughput',
+        device: n.description,
+        stats: [
+          ['Send', bitRate(n.send_bytes_sec)],
+          ['Receive', bitRate(n.recv_bytes_sec)],
+          ...(n.ssid ? ([['SSID', n.ssid]] as Stat[]) : []),
+          ...(n.signal_pct != null ? ([['Signal strength', `${n.signal_pct}%`]] as Stat[]) : []),
+        ],
+        specs: [
+          ['Connection type', kind],
+          ['Link speed', n.link_speed_bps ? bitRate(n.link_speed_bps / 8) : pending],
+          ['IPv4 address', n.ipv4.join(', ') || '—'],
+          ['IPv6 address', n.ipv6.join(', ') || '—'],
+          ['MAC address', n.mac_address || '—'],
+          ['Total sent', formatBytes(n.total_sent_bytes)],
+          ['Total received', formatBytes(n.total_received_bytes)],
+        ],
+      });
+    }
+    d.gpus.forEach((g, i) => {
+      const h = history[`gpu:${g.id}`] ?? [];
+      out.push({
+        key: `gpu:${g.id}`,
+        name: `GPU ${i}`,
+        detail: `${g.name}  ${percent(g.utilization_pct)}`,
+        value: percent(g.utilization_pct),
+        color: TRACE.gpu,
+        times: h.map((p) => p.t),
+        series: [{ label: 'Utilization', color: TRACE.gpu, values: h.map((p) => p.a), fill: true }],
+        max: 100,
+        format: percent,
+        axis: '% utilization (busiest engine)',
+        device: g.name,
+        stats: [
+          ['Utilization', percent(g.utilization_pct)],
+          ['GPU memory', gb(g.dedicated_used_bytes + g.shared_used_bytes)],
+          ['Shared memory', `${gb(g.shared_used_bytes)} / ${gb(g.shared_total_bytes)}`],
+          ['Dedicated memory', g.dedicated_total_bytes ? `${gb(g.dedicated_used_bytes)} / ${gb(g.dedicated_total_bytes)}` : gb(g.dedicated_used_bytes)],
+          ...g.engines.slice(0, 4).map((e): Stat => [`${e.name} engine`, percent(e.pct)]),
+        ],
+        specs: [
+          ['Driver version', g.driver_version || pending],
+          ['Driver date', g.driver_date || pending],
+          ['Physical location', g.physical_location || pending],
+        ],
+      });
+    });
+    return out;
+  }
+
+  const read = last?.disk_read_bytes_sec ?? 0;
+  const write = last?.disk_write_bytes_sec ?? 0;
+  out.push({
+    key: 'disk',
+    name: 'Disk I/O',
+    detail: `R ${formatBytesRate(read)}  W ${formatBytesRate(write)}`,
+    value: formatBytesRate(read + write),
+    color: TRACE.disk,
+    times,
+    series: [
+      { label: 'Read', color: TRACE.disk, values: pick((s) => s.disk_read_bytes_sec), fill: true },
+      { label: 'Write', color: TRACE.diskWrite, values: pick((s) => s.disk_write_bytes_sec), dashed: true },
+    ],
+    format: formatBytesRate,
+    axis: 'bytes per second',
+    stats: [['Read', formatBytesRate(read)], ['Write', formatBytesRate(write)]],
+    specs: [],
+    note: system ? undefined : 'Process I/O counts every read and write the process issues, so it can differ from Task Manager’s disk column.',
+  });
+
+  if (system) {
+    out.push({
+      key: 'network',
+      name: 'Network',
+      detail: `S ${bitRate(last?.net_sent_bytes_sec ?? 0)}  R ${bitRate(last?.net_recv_bytes_sec ?? 0)}`,
+      value: bitRate((last?.net_sent_bytes_sec ?? 0) + (last?.net_recv_bytes_sec ?? 0)),
+      color: TRACE.net,
+      times,
+      series: [
+        { label: 'Receive', color: TRACE.net, values: pick((s) => s.net_recv_bytes_sec), fill: true },
+        { label: 'Send', color: TRACE.netSend, values: pick((s) => s.net_sent_bytes_sec), dashed: true },
+      ],
+      format: bitRate,
+      axis: 'all adapters',
+      stats: [['Send', bitRate(last?.net_sent_bytes_sec ?? 0)], ['Receive', bitRate(last?.net_recv_bytes_sec ?? 0)]],
+      specs: [],
+    });
+    out.push({
+      key: 'gpu',
+      name: 'GPU',
+      detail: percent(last?.gpu_util_pct ?? 0),
+      value: percent(last?.gpu_util_pct ?? 0),
+      color: TRACE.gpu,
+      times,
+      series: [{ label: 'Utilization', color: TRACE.gpu, values: pick((s) => s.gpu_util_pct ?? 0), fill: true }],
+      max: 100,
+      format: percent,
+      axis: '% utilization',
+      stats: [['Utilization', percent(last?.gpu_util_pct ?? 0)], ['GPU memory', formatBytes(last?.gpu_mem_bytes)]],
+      specs: [],
+    });
+  } else {
+    out.push({
+      key: 'threads',
+      name: 'Threads',
+      detail: `${formatCount(last?.handle_count)} handles`,
+      value: formatCount(last?.thread_count),
+      color: TRACE.threads,
+      times,
+      series: [{ label: 'Threads', color: TRACE.threads, values: pick((s) => s.thread_count), fill: true }],
+      format: (v) => Math.round(v).toLocaleString('en-US'),
+      axis: 'threads',
+      stats: [['Threads', String(last?.thread_count ?? 0)], ['Handles', (last?.handle_count ?? 0).toLocaleString('en-US')]],
+      specs: [],
+      note: 'Windows does not attribute network or GPU use to a process through the counters TraceBench reads, so they are shown for the entire system only.',
+    });
+  }
+  return out;
+}

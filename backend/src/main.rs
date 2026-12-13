@@ -12,7 +12,8 @@ use telemetry::TelemetryEngine;
 use tower_http::cors::{Any, CorsLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-#[tokio::main]
+// Two workers are plenty for a 10 Hz sampler and a local API; more only add idle wake-ups
+#[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::registry()
         .with(

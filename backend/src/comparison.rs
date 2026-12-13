@@ -34,8 +34,8 @@ pub fn compare_sessions(
     };
 
     // Calculate total CPU core-seconds
-    let cpu_core_sec_a = calculate_core_seconds(&samples_a, session_a.sampling_interval_ms);
-    let cpu_core_sec_b = calculate_core_seconds(&samples_b, session_b.sampling_interval_ms);
+    let cpu_core_sec_a = calculate_core_seconds(&samples_a, logical_cores(&session_a.hardware_snapshot));
+    let cpu_core_sec_b = calculate_core_seconds(&samples_b, logical_cores(&session_b.hardware_snapshot));
     let cpu_delta_pct = if cpu_core_sec_a > 0.0 {
         ((cpu_core_sec_b - cpu_core_sec_a) / cpu_core_sec_a) * 100.0
     } else {
@@ -94,9 +94,45 @@ pub fn compare_sessions(
     })
 }
 
-fn calculate_core_seconds(samples: &[TelemetrySample], interval_ms: u32) -> f32 {
-    let dt_sec = interval_ms as f32 / 1000.0;
-    samples.iter().map(|s| (s.cpu_total_pct / 100.0) * dt_sec).sum()
+fn logical_cores(hardware: &serde_json::Value) -> f32 {
+    hardware["cpu_logical_cores"].as_u64().unwrap_or(1).max(1) as f32
+}
+
+/// Each sample covers the time since the previous one (the first is assumed to cover 100ms).
+fn calculate_core_seconds(samples: &[TelemetrySample], cores: f32) -> f32 {
+    let mut prev = None;
+    samples
+        .iter()
+        .map(|s| {
+            let dt_ms = prev.map_or(100, |p: i64| (s.timestamp_ms - p).clamp(0, 2000));
+            prev = Some(s.timestamp_ms);
+            (s.cpu_total_pct / 100.0) * cores * (dt_ms as f32 / 1000.0)
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(timestamp_ms: i64, cpu_total_pct: f32) -> TelemetrySample {
+        serde_json::from_value(serde_json::json!({
+            "session_id": "s", "timestamp_ms": timestamp_ms, "pid": 0, "is_foreground": false,
+            "cpu_user_pct": 0.0, "cpu_kernel_pct": 0.0, "cpu_total_pct": cpu_total_pct,
+            "memory_rss_bytes": 0, "memory_vsz_bytes": 0, "page_faults_per_sec": 0,
+            "disk_read_bytes_sec": 0, "disk_write_bytes_sec": 0,
+            "net_recv_bytes_sec": 0, "net_sent_bytes_sec": 0, "thread_count": 0, "handle_count": 0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn core_seconds_count_every_core_and_real_elapsed_time() {
+        // 50% of an 8-thread machine for 1 second (with one missed tick) is 4 core-seconds
+        let samples: Vec<_> = [0, 100, 200, 400, 500, 600, 700, 800, 900].iter().map(|&t| sample(t, 50.0)).collect();
+        assert!((calculate_core_seconds(&samples, 8.0) - 4.0).abs() < 0.01);
+        assert_eq!(logical_cores(&serde_json::json!({ "cpu_logical_cores": 8 })), 8.0);
+    }
 }
 
 fn find_nearest_sample(samples: &[TelemetrySample], target_time_ms: i64) -> Option<&TelemetrySample> {

@@ -280,6 +280,7 @@ export interface GpuDetails {
 
 export interface SystemDetails {
   static_ready: boolean;
+  serial_ports: string[];
   cpu: CpuDetails;
   memory: MemoryDetails;
   disks: DiskDetails[];

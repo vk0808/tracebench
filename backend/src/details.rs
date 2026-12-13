@@ -1,4 +1,4 @@
-use crate::telemetry::{classify_interface, TelemetryEngine};
+use crate::telemetry::{classify_interface, is_filter_interface, TelemetryEngine};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -107,6 +107,7 @@ pub struct GpuDetails {
 #[derive(Serialize, Clone, Default)]
 pub struct SystemDetails {
     pub static_ready: bool,
+    pub serial_ports: Vec<String>,
     pub cpu: CpuDetails,
     pub memory: MemoryDetails,
     pub disks: Vec<DiskDetails>,
@@ -643,6 +644,8 @@ pub fn start_sampler(
                 let c_gded = pdh.add("\\GPU Adapter Memory(*)\\Dedicated Usage");
                 let c_gsh = pdh.add("\\GPU Adapter Memory(*)\\Shared Usage");
                 pdh.collect();
+                let mut tick = 0u64;
+                let mut last_gpus: Vec<GpuDyn> = Vec::new();
 
                 loop {
                     std::thread::sleep(Duration::from_millis(1000));
@@ -692,31 +695,38 @@ pub fn start_sampler(
                     }
                     d.disks.sort_by_key(|x| x.id.parse::<u32>().unwrap_or(u32::MAX));
 
-                    let engines = aggregate_gpu_engines(&pdh.array(c_geng));
-                    let mut dedicated: HashMap<String, u64> = HashMap::new();
-                    let mut shared: HashMap<String, u64> = HashMap::new();
-                    for (n, v) in pdh.array(c_gded) {
-                        if let Some(l) = parse_gpu_adapter_instance(&n) {
-                            dedicated.insert(l, v.max(0.0) as u64);
+                    // The GPU Engine wildcard has hundreds of instances; sample it every other second
+                    tick += 1;
+                    if tick % 2 == 1 {
+                        let engines = aggregate_gpu_engines(&pdh.array(c_geng));
+                        let mut dedicated: HashMap<String, u64> = HashMap::new();
+                        let mut shared: HashMap<String, u64> = HashMap::new();
+                        for (n, v) in pdh.array(c_gded) {
+                            if let Some(l) = parse_gpu_adapter_instance(&n) {
+                                dedicated.insert(l, v.max(0.0) as u64);
+                            }
                         }
-                    }
-                    for (n, v) in pdh.array(c_gsh) {
-                        if let Some(l) = parse_gpu_adapter_instance(&n) {
-                            shared.insert(l, v.max(0.0) as u64);
+                        for (n, v) in pdh.array(c_gsh) {
+                            if let Some(l) = parse_gpu_adapter_instance(&n) {
+                                shared.insert(l, v.max(0.0) as u64);
+                            }
                         }
-                    }
-                    let mut luids: Vec<String> = dedicated.keys().chain(shared.keys()).chain(engines.keys()).cloned().collect();
-                    luids.sort();
-                    luids.dedup();
-                    for luid in luids {
-                        let eng = engines.get(&luid).cloned().unwrap_or_default();
-                        d.gpus.push(GpuDyn {
-                            util: eng.iter().map(|e| e.pct).fold(0.0, f32::max),
-                            engines: eng,
-                            dedicated: dedicated.get(&luid).copied().unwrap_or(0),
-                            shared: shared.get(&luid).copied().unwrap_or(0),
-                            luid,
-                        });
+                        let mut luids: Vec<String> = dedicated.keys().chain(shared.keys()).chain(engines.keys()).cloned().collect();
+                        luids.sort();
+                        luids.dedup();
+                        for luid in luids {
+                            let eng = engines.get(&luid).cloned().unwrap_or_default();
+                            d.gpus.push(GpuDyn {
+                                util: eng.iter().map(|e| e.pct).fold(0.0, f32::max),
+                                engines: eng,
+                                dedicated: dedicated.get(&luid).copied().unwrap_or(0),
+                                shared: shared.get(&luid).copied().unwrap_or(0),
+                                luid,
+                            });
+                        }
+                        last_gpus = d.gpus.clone();
+                    } else {
+                        d.gpus = last_gpus.clone();
                     }
 
                     if let Some(primary) = d.gpus.iter().max_by_key(|g| g.dedicated + g.shared) {
@@ -904,7 +914,7 @@ impl TelemetryEngine {
         {
             let nets = self.networks.read();
             let per = self.per_iface_metrics.read();
-            for (name, data) in nets.iter() {
+            for (name, data) in nets.iter().filter(|(n, _)| !is_filter_interface(n)) {
                 let nic = st.adapters.iter().find(|a| a.name.eq_ignore_ascii_case(name));
                 let kind = store.classify(name);
                 if kind == "loopback" {
@@ -976,7 +986,7 @@ impl TelemetryEngine {
             })
             .collect();
 
-        SystemDetails { static_ready, cpu, memory, disks, networks, gpus }
+        SystemDetails { static_ready, serial_ports: self.serial_ports(), cpu, memory, disks, networks, gpus }
     }
 }
 
