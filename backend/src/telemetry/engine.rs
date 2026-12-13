@@ -597,13 +597,36 @@ pub fn is_filter_interface(name: &str) -> bool {
         .is_some_and(|(_, tail)| tail.len() == 4 && tail.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Linux lists every thread beside the processes; only processes are counted and shown.
+fn is_thread(proc: &sysinfo::Process) -> bool {
+    proc.thread_kind() == Some(sysinfo::ThreadKind::Userland)
+}
+
+/// sysinfo lists a process's threads only when it first sees it, so the kernel is asked each time.
 #[cfg(not(windows))]
-fn sysinfo_tree_stats(sys: &System, root: u32) -> TreeStats {
+fn threads_of(proc: &sysinfo::Process) -> u32 {
+    super::procfs::thread_count(proc.pid().as_u32())
+}
+
+/// (processes, threads, handles, committed bytes)
+#[cfg(not(windows))]
+fn unix_performance_info(sys: &System) -> (u32, u32, u32, u64) {
+    let (processes, threads) = sys
+        .processes()
+        .values()
+        .filter(|p| !is_thread(p))
+        .fold((0, 0), |(n, t), p| (n + 1, t + threads_of(p)));
+    (processes, threads, super::procfs::open_file_handles(), super::procfs::committed_bytes())
+}
+
+#[cfg(not(windows))]
+fn sysinfo_tree_stats(sys: &System, root: u32) -> Option<TreeStats> {
+    sys.process(Pid::from_u32(root))?;
     let mut members = HashSet::from([root]);
     let mut queue = vec![root];
     while let Some(parent) = queue.pop() {
         for (pid, proc) in sys.processes() {
-            if proc.parent().map(|p| p.as_u32()) == Some(parent) && members.insert(pid.as_u32()) {
+            if !is_thread(proc) && proc.parent().map(|p| p.as_u32()) == Some(parent) && members.insert(pid.as_u32()) {
                 queue.push(pid.as_u32());
             }
         }
@@ -615,12 +638,12 @@ fn sysinfo_tree_stats(sys: &System, root: u32) -> TreeStats {
             s.cpu_user += proc.cpu_usage() / cores;
             s.private_ws += proc.memory();
             s.commit += proc.virtual_memory();
-            s.threads += proc.tasks().map_or(1, |t| t.len() as u32);
+            s.threads += threads_of(proc);
             s.read_per_sec += proc.disk_usage().read_bytes * 2;
             s.write_per_sec += proc.disk_usage().written_bytes * 2;
         }
     }
-    s
+    Some(s)
 }
 
 fn process_list_refresh() -> ProcessRefreshKind {
@@ -1251,31 +1274,17 @@ impl TelemetryEngine {
                 .arg(target_pid.to_string())
                 .output();
 
-            let (actual_dump_path, file_size) = match gcore_res {
-                Ok(out) if out.status.success() => {
-                    let generated = std::path::PathBuf::from(format!("{}.{}", dump_path.with_extension("").display(), target_pid));
-                    if generated.exists() {
-                        let _ = std::fs::rename(&generated, &dump_path);
-                    }
-                    let sz = std::fs::metadata(&dump_path).map(|m| m.len()).unwrap_or(0);
-                    (dump_path.clone(), sz)
-                }
-                _ => {
-                    // Fallback to comprehensive /proc diagnostic memory manifest
-                    let status = std::fs::read_to_string(format!("/proc/{}/status", target_pid)).unwrap_or_default();
-                    let maps = std::fs::read_to_string(format!("/proc/{}/maps", target_pid)).unwrap_or_default();
-                    let report = format!(
-                        "TraceBench Linux Diagnostic Process Dump\nPID: {}\nProcess: {}\nTimestamp: {}\n\n=== PROCESS STATUS ===\n{}\n\n=== MEMORY MAPS ===\n{}\n",
-                        target_pid, proc_name, now.to_rfc3339(), status, maps
-                    );
-                    let _ = std::fs::write(&dump_path, report);
-                    let sz = std::fs::metadata(&dump_path).map(|m| m.len()).unwrap_or(0);
-                    (dump_path.clone(), sz)
-                }
-            };
+            let generated = std::path::PathBuf::from(format!("{}.{}", dump_path.with_extension("").display(), target_pid));
+            if !matches!(&gcore_res, Ok(out) if out.status.success()) || std::fs::rename(&generated, &dump_path).is_err() {
+                let _ = std::fs::remove_file(&generated);
+                return Err(format!(
+                    "Could not dump PID {target_pid} ({proc_name}). Memory dumps need gcore (part of gdb) and permission to attach to the process."
+                ));
+            }
+            let file_size = std::fs::metadata(&dump_path).map(|m| m.len()).unwrap_or(0);
 
-            let sha256_hash = self.calculate_file_sha256(&actual_dump_path).unwrap_or_else(|| "N/A".to_string());
-            let abs_path = std::fs::canonicalize(&actual_dump_path).unwrap_or(actual_dump_path.clone()).to_string_lossy().to_string();
+            let sha256_hash = self.calculate_file_sha256(&dump_path).unwrap_or_else(|| "N/A".to_string());
+            let abs_path = std::fs::canonicalize(&dump_path).unwrap_or(dump_path.clone()).to_string_lossy().to_string();
 
             Ok(ProcessDumpResult {
                 success: true,
@@ -1290,7 +1299,7 @@ impl TelemetryEngine {
                 sha256_hash,
                 threads: if threads_captured.is_empty() { vec![DumpThreadBrief { thread_id: target_pid, base_priority: 0 }] } else { threads_captured },
                 modules: modules_captured,
-                debug_command_windbg: format!("gdb /proc/{}/exe \"{}\"", target_pid, abs_path),
+                debug_command_windbg: format!("gdb \"{}\" \"{}\"", std::fs::read_link(format!("/proc/{target_pid}/exe")).unwrap_or_default().display(), abs_path),
                 debug_command_vs: format!("lldb -c \"{}\"", abs_path),
                 error: None,
             })
@@ -1580,7 +1589,7 @@ impl TelemetryEngine {
         let fg_pid = self.get_foreground_pid();
 
         let mut parent_to_children: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (pid, proc) in sys.processes() {
+        for (pid, proc) in sys.processes().iter().filter(|(_, p)| !is_thread(p)) {
             if let Some(ppid) = proc.parent() {
                 parent_to_children
                     .entry(ppid.as_u32())
@@ -1603,7 +1612,7 @@ impl TelemetryEngine {
                 cache.retain(|k, _| sys.process(Pid::from_u32(*k)).is_some());
             }
 
-            for (pid, proc) in sys.processes() {
+            for (pid, proc) in sys.processes().iter().filter(|(_, p)| !is_thread(p)) {
                 let p_u32 = pid.as_u32();
                 let is_fg = fg_pid.map(|fg| fg == p_u32).unwrap_or(false);
 
@@ -1637,7 +1646,7 @@ impl TelemetryEngine {
                 #[cfg(windows)]
                 let threads = snap_map.get(&p_u32).map(|s| s.threads).unwrap_or(1);
                 #[cfg(not(windows))]
-                let threads = proc.tasks().map(|t| t.len() as u32).unwrap_or(1);
+                let threads = threads_of(proc);
 
                 list.push(ProcessSummary {
                     pid: p_u32,
@@ -1685,14 +1694,16 @@ impl TelemetryEngine {
             if !ports.is_empty() {
                 storage_summary.insert("Hardware Serial/COM Ports".to_string(), ports.join(", "));
             }
+            #[cfg(windows)]
             let gpu = self.gpu_metrics.read();
+            #[cfg(windows)]
             storage_summary.insert("System GPU Engine".to_string(), format!("{} ({:.1}% Util, {:.2} GB GPU memory in use)", self.details.primary_gpu_name().unwrap_or_else(|| self.gpu_name.clone()), gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
 
             #[cfg(windows)]
             let (_proc_count, thread_count, handle_count, _commit) = get_os_performance_info()
                 .unwrap_or((sys.processes().len() as u32, 1000, 50000, sys.used_memory()));
             #[cfg(not(windows))]
-            let (_proc_count, thread_count, handle_count, _commit) = (sys.processes().len() as u32, 1000, 50000, sys.used_memory());
+            let (_proc_count, thread_count, handle_count, _commit) = unix_performance_info(&sys);
 
             return Some(DetailedProcessStack {
                 pid: 0,
@@ -1852,7 +1863,7 @@ impl TelemetryEngine {
 
         let num_cpus = sys.cpus().len().max(1) as f32;
         let mut children = Vec::new();
-        for (c_pid, c_proc) in sys.processes() {
+        for (c_pid, c_proc) in sys.processes().iter().filter(|(_, p)| !is_thread(p)) {
             if let Some(ppid) = c_proc.parent() {
                 if ppid.as_u32() == target_pid {
                     let child_norm_cpu = (c_proc.cpu_usage() / num_cpus).min(100.0);
@@ -1908,7 +1919,7 @@ impl TelemetryEngine {
             #[cfg(windows)]
             threads_count: snapshot_processes().get(&target_pid).map_or(1, |p| p.threads) as usize,
             #[cfg(not(windows))]
-            threads_count: proc.tasks().map(|t| t.len()).unwrap_or(1),
+            threads_count: threads_of(proc) as usize,
             handles_count,
             is_foreground: is_fg,
             window_title,
@@ -1931,6 +1942,8 @@ impl TelemetryEngine {
         let mut sys_times_window: VecDeque<(Instant, (u64, u64, u64))> = VecDeque::with_capacity(16);
         let mut cached_os_cpu: (f32, f32, f32) = (0.0, 0.0, 0.0); // (total, user, kernel)
         let mut os_cpu_ready = !cfg!(windows);
+        #[cfg(not(windows))]
+        let mut cpu_times = super::procfs::CpuTimes::default();
         let mut first_seen: HashMap<u32, Instant> = HashMap::new();
         let mut tree_sampler = TreeSampler::default();
         let mut trees: HashMap<u32, TreeStats> = HashMap::new();
@@ -1981,8 +1994,9 @@ impl TelemetryEngine {
                 let awaiting_first_reading = target_pids.iter().any(|p| {
                     *p > 0 && !trees.contains_key(p) && first_seen.get(p).map_or(true, |t| t.elapsed() < Duration::from_millis(1500))
                 });
-                // Recordings sample every tick so short-lived children (compilers, helpers) are not missed
-                if emit_due || awaiting_first_reading || is_recording {
+                // Recordings sample every tick so short-lived children (compilers, helpers) are not missed.
+                // Off Windows, disk deltas and CPU usage need the full interval between refreshes.
+                if emit_due || awaiting_first_reading || (cfg!(windows) && is_recording) {
                     #[cfg(windows)]
                     {
                         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
@@ -2004,7 +2018,10 @@ impl TelemetryEngine {
                             ProcessRefreshKind::new().with_cpu().with_memory().with_disk_usage(),
                         );
                         for &t in target_pids.iter().filter(|&&t| t > 0) {
-                            trees.insert(t, sysinfo_tree_stats(&sys, t));
+                            match sysinfo_tree_stats(&sys, t) {
+                                Some(stats) => trees.insert(t, stats),
+                                None => trees.remove(&t),
+                            };
                         }
                     }
                 }
@@ -2035,10 +2052,10 @@ impl TelemetryEngine {
             }
             #[cfg(not(windows))]
             if emit_due {
-                let mut sys = self.sys.write();
-                sys.refresh_cpu_specifics(sysinfo::CpuRefreshKind::new().with_cpu_usage());
-                let g = sys.global_cpu_usage().clamp(0.0, 100.0);
-                cached_os_cpu = (g, g * 0.85, g * 0.15);
+                if let Some(now) = super::procfs::CpuTimes::read() {
+                    cached_os_cpu = now.usage_since(&cpu_times);
+                    cpu_times = now;
+                }
             }
 
             let sys = self.sys.read();
@@ -2131,7 +2148,7 @@ impl TelemetryEngine {
                     continue;
                 }
                 // Nothing is emitted before the first reading, or once the process has exited
-                if cfg!(windows) && target_pid > 0 && !trees.contains_key(&target_pid) {
+                if target_pid > 0 && !trees.contains_key(&target_pid) {
                     first_seen.entry(target_pid).or_insert_with(Instant::now);
                     continue;
                 }
@@ -2154,7 +2171,13 @@ impl TelemetryEngine {
                         (sys.processes().len() as u32, cached_global_threads, cached_global_handles, c)
                     };
                     #[cfg(not(windows))]
-                    let (_proc_count, thread_count, handle_count, commit_bytes) = (sys.processes().len() as u32, 1000, 50000, sys.used_memory());
+                    let (_proc_count, thread_count, handle_count, commit_bytes) = {
+                        if every(10) || cached_global_threads == 0 {
+                            let (_, t, h, c) = unix_performance_info(&sys);
+                            (cached_global_threads, cached_global_handles, cached_global_commit) = (t, h, c);
+                        }
+                        (0, cached_global_threads, cached_global_handles, cached_global_commit)
+                    };
 
                     let (global_cpu_clamped, cpu_user, cpu_kernel) = (*self.pdh_os_cpu.read()).unwrap_or(cached_os_cpu);
                     let used_mem = sys.used_memory();
@@ -2184,7 +2207,7 @@ impl TelemetryEngine {
                         net_virt_recv_bytes_sec: net_rates.virt_rx,
                         net_virt_sent_bytes_sec: net_rates.virt_tx,
                         self_memory_rss_bytes: used_mem,
-                        tree_process_count: sys.processes().len() as u32,
+                        tree_process_count: sys.processes().values().filter(|p| !is_thread(p)).count() as u32,
                         gpu_util_pct: live_gpu_util,
                         gpu_mem_bytes: live_gpu_mem,
                         thread_count: thread_count,

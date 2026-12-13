@@ -773,7 +773,7 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
                   <div className="bg-slate-50 dark:bg-[#070b14] p-2.5 rounded-xl border border-slate-200 dark:border-slate-850">
                     <span className="text-[10px] text-slate-400 block uppercase font-bold">OS Platform</span>
                     <span className="text-slate-800 dark:text-slate-200 font-bold mt-0.5 block truncate">
-                      {inspectorSession.hardware_snapshot?.os_name || 'Windows 11'}
+                      {inspectorSession.hardware_snapshot?.os_name || 'Unknown OS'}
                     </span>
                   </div>
                 </div>

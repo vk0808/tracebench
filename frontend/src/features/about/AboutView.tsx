@@ -22,7 +22,7 @@ const LIMITS = [
   'Network and GPU use are not attributed to individual processes.',
   'Process disk figures count all process I/O and can differ from Task Manager, which traces disk events.',
   'A child process that exits takes its last moments with it: up to 0.1 s of work while recording, 0.5 s in the live view.',
-  'The Linux build has not been verified against this version.',
+  'The Linux build has been tested only under WSL 1. It does not collect system disk or GPU figures, and crash capture and memory snapshots are Windows only.',
 ];
 
 export const AboutView: React.FC = () => {

@@ -76,7 +76,9 @@ export function buildResources({ samples, pid, details, history, facts }: Input)
   const times = samples.map(sampleTime);
   const pick = (f: (s: TelemetrySample) => number) => samples.map(f);
   const system = pid === 0;
-  const d = system ? details : null;
+  // the per-device hardware readings exist only on Windows
+  const windows = !details || details.platform === 'windows';
+  const d = system && windows ? details : null;
   const f = system ? null : facts;
   // facts about the machine that also put a single process's figures in context
   const machine = system ? null : details;
@@ -300,12 +302,17 @@ export function buildResources({ samples, pid, details, history, facts }: Input)
         ],
       });
     });
-    out.push(threadsResource(samples, system));
+    out.push(threadsResource(samples, system, windows));
     return out;
   }
 
   const read = last?.disk_read_bytes_sec ?? 0;
   const write = last?.disk_write_bytes_sec ?? 0;
+  if (system && !windows) {
+    out.push(networkResource(samples), unavailable('disk', 'Disk I/O', TRACE.disk), unavailable('gpu', 'GPU', TRACE.gpu));
+    out.push(threadsResource(samples, system, windows));
+    return out;
+  }
   out.push({
     key: 'disk',
     name: 'Disk I/O',
@@ -329,22 +336,7 @@ export function buildResources({ samples, pid, details, history, facts }: Input)
   });
 
   if (system && !d) {
-    out.push({
-      key: 'network',
-      name: 'Network',
-      detail: `S ${bitRate(last?.net_sent_bytes_sec ?? 0)}  R ${bitRate(last?.net_recv_bytes_sec ?? 0)}`,
-      value: bitRate((last?.net_sent_bytes_sec ?? 0) + (last?.net_recv_bytes_sec ?? 0)),
-      color: TRACE.net,
-      times,
-      series: [
-        { label: 'Receive', color: TRACE.net, values: pick((s) => s.net_recv_bytes_sec), fill: true },
-        { label: 'Send', color: TRACE.netSend, values: pick((s) => s.net_sent_bytes_sec), dashed: true },
-      ],
-      format: bitRate,
-      axis: 'all adapters',
-      stats: [['Send', bitRate(last?.net_sent_bytes_sec ?? 0)], ['Receive', bitRate(last?.net_recv_bytes_sec ?? 0)]],
-      specs: [],
-    });
+    out.push(networkResource(samples));
     out.push({
       key: 'gpu',
       name: 'GPU',
@@ -360,32 +352,77 @@ export function buildResources({ samples, pid, details, history, facts }: Input)
       specs: [],
     });
   }
-  out.push(threadsResource(samples, system, f));
+  out.push(threadsResource(samples, system, windows, f));
   return out;
 }
 
-function threadsResource(samples: TelemetrySample[], system: boolean, facts?: ProcessFacts | null): Resource {
+function networkResource(samples: TelemetrySample[]): Resource {
   const last = samples[samples.length - 1];
+  const times = samples.map(sampleTime);
+  const pick = (f: (s: TelemetrySample) => number) => samples.map(f);
+  return {
+    key: 'network',
+    name: 'Network',
+    detail: `S ${bitRate(last?.net_sent_bytes_sec ?? 0)}  R ${bitRate(last?.net_recv_bytes_sec ?? 0)}`,
+    value: bitRate((last?.net_sent_bytes_sec ?? 0) + (last?.net_recv_bytes_sec ?? 0)),
+    color: TRACE.net,
+    times,
+    series: [
+      { label: 'Receive', color: TRACE.net, values: pick((s) => s.net_recv_bytes_sec), fill: true },
+      { label: 'Send', color: TRACE.netSend, values: pick((s) => s.net_sent_bytes_sec), dashed: true },
+    ],
+    format: bitRate,
+    axis: 'all adapters',
+    stats: [['Send', bitRate(last?.net_sent_bytes_sec ?? 0)], ['Receive', bitRate(last?.net_recv_bytes_sec ?? 0)]],
+    specs: [],
+    };
+}
+
+function unavailable(key: string, name: string, color: string): Resource {
+  return {
+    key,
+    name,
+    detail: 'Not available',
+    value: 'Not available',
+    color,
+    times: [],
+    series: [{ label: name, color, values: [] }],
+    format: percent,
+    axis: 'not collected',
+    stats: [],
+    specs: [],
+    note: `${name} figures are collected on Windows only.`,
+  };
+}
+
+function threadsResource(samples: TelemetrySample[], system: boolean, windows: boolean, facts?: ProcessFacts | null): Resource {
+  const last = samples[samples.length - 1];
+  // some Linux kernels, WSL 1 among them, do not report a system-wide handle count
+  const handles = !windows && !last?.handle_count ? '—' : (last?.handle_count ?? 0).toLocaleString('en-US');
   return {
       key: 'threads',
       name: 'Threads',
-      detail: `${formatCount(last?.handle_count)} handles`,
+      detail: `${handles} handles`,
       value: formatCount(last?.thread_count),
       color: TRACE.threads,
       times: samples.map(sampleTime),
       series: [{ label: 'Threads', color: TRACE.threads, values: samples.map((s) => s.thread_count), fill: true }],
       format: (v) => Math.round(v).toLocaleString('en-US'),
       axis: 'threads',
-      stats: [['Threads', String(last?.thread_count ?? 0)], ['Handles', (last?.handle_count ?? 0).toLocaleString('en-US')]],
+      stats: [['Threads', String(last?.thread_count ?? 0)], ['Handles', handles]],
       specs: system
         ? []
         : [
             ['Processes in tree', String(last?.tree_process_count ?? 0)],
-            ['GDI objects (main process)', count(facts?.gdi_objects)],
-            ['USER objects (main process)', count(facts?.user_objects)],
-            ['Session', count(facts?.session_id)],
+            ...(windows
+              ? ([
+                  ['GDI objects (main process)', count(facts?.gdi_objects)],
+                  ['USER objects (main process)', count(facts?.user_objects)],
+                  ['Session', count(facts?.session_id)],
+                ] as Stat[])
+              : []),
           ],
-      note: system
+      note: system || !windows
         ? undefined
         : 'Windows does not attribute network or GPU use to a process through the counters TraceBench reads, so they are shown for the entire system only.',
   };

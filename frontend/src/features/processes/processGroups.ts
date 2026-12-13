@@ -10,7 +10,8 @@ export interface ProcessGroup {
   foreground: boolean;
 }
 
-const isWindowsOwned = (path: string) => /^[a-z]:\\windows\\/i.test(path);
+// folders that hold unrelated programs, so sharing one does not make two processes one app
+const isSystemOwned = (path: string) => /^([a-z]:\\windows\\|(\/usr)?\/(s?bin|lib|libexec)\/[^/]+$)/i.test(path);
 
 /** Same program, or a helper installed inside the parent's own folder. */
 function belongsTo(child: ProcessInfo, parent: ProcessInfo): boolean {
@@ -18,7 +19,7 @@ function belongsTo(child: ProcessInfo, parent: ProcessInfo): boolean {
   const p = parent.executable_path.toLowerCase();
   if (!c || !p) return false;
   if (c === p) return true;
-  return !isWindowsOwned(p) && c.startsWith(p.slice(0, p.lastIndexOf('\\') + 1));
+  return !isSystemOwned(p) && c.startsWith(p.slice(0, Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')) + 1));
 }
 
 /** One entry per application, the way Task Manager lists them. */
@@ -44,12 +45,12 @@ export function groupByApp(processes: ProcessInfo[]): ProcessGroup[] {
     else trees.set(root.pid, [p]);
   }
 
-  // several launches of one installed app share a row; Windows hosts such as svchost stay apart
+  // several launches of one installed app share a row; system programs such as svchost or bash stay apart
   const apps = new Map<string, { root: ProcessInfo; rootSize: number; members: ProcessInfo[] }>();
   for (const [pid, members] of trees) {
     const root = byPid.get(pid)!;
     const path = root.executable_path.toLowerCase();
-    const key = path && !isWindowsOwned(path) ? path : `pid:${pid}`;
+    const key = path && !isSystemOwned(path) ? path : `pid:${pid}`;
     const app = apps.get(key);
     if (!app) {
       apps.set(key, { root, rootSize: members.length, members: [...members] });

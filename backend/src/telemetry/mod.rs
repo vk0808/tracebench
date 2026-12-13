@@ -2,5 +2,7 @@
 pub mod details;
 pub mod proctree;
 mod engine;
+#[cfg(not(windows))]
+mod procfs;
 
 pub use engine::*;

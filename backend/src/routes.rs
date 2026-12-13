@@ -438,6 +438,9 @@ async fn memory_snapshot_handler(Path(pid): Path<u32>) -> Result<Json<crate::dia
 }
 
 async fn process_facts_handler(Path(pid): Path<u32>) -> Result<Json<crate::diagnostics::procinfo::ProcessFacts>, (StatusCode, String)> {
+    if !cfg!(windows) {
+        return Err((StatusCode::NOT_FOUND, "Process statistics are only available on Windows.".to_string()));
+    }
     crate::diagnostics::procinfo::process_facts(pid).map(Json).ok_or_else(|| (StatusCode::NOT_FOUND, format!("PID {pid} is not running.")))
 }
 

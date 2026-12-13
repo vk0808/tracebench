@@ -303,6 +303,7 @@ export interface GpuDetails {
 }
 
 export interface SystemDetails {
+  platform: string;
   static_ready: boolean;
   serial_ports: string[];
   cpu: CpuDetails;

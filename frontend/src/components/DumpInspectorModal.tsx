@@ -40,6 +40,8 @@ export const DumpInspectorModal: React.FC<DumpInspectorModalProps> = ({ dumpResu
       m.base_address.toLowerCase().includes(moduleFilter.toLowerCase())
   );
 
+  const gdb = dumpResult.debug_command_windbg.startsWith('gdb');
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
@@ -160,7 +162,7 @@ export const DumpInspectorModal: React.FC<DumpInspectorModalProps> = ({ dumpResu
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2">
                     <Terminal size={14} className="text-blue-500" />
-                    WinDbg Analysis Command
+                    {gdb ? 'GDB Command' : 'WinDbg Analysis Command'}
                   </span>
                   <button
                     onClick={() => copyToClipboard(dumpResult.debug_command_windbg, 'windbg')}
@@ -181,7 +183,7 @@ export const DumpInspectorModal: React.FC<DumpInspectorModalProps> = ({ dumpResu
                   {dumpResult.debug_command_windbg}
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  Open Windows Debugger (WinDbg) and immediately analyze thread callstacks, lock contention, and heap state.
+                  Open {gdb ? 'GDB' : 'Windows Debugger (WinDbg)'} and immediately analyze thread callstacks, lock contention, and heap state.
                 </p>
               </div>
 
@@ -189,7 +191,7 @@ export const DumpInspectorModal: React.FC<DumpInspectorModalProps> = ({ dumpResu
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2">
                     <Code size={14} className="text-purple-500" />
-                    Visual Studio Debugger Command
+                    {gdb ? 'LLDB Command' : 'Visual Studio Debugger Command'}
                   </span>
                   <button
                     onClick={() => copyToClipboard(dumpResult.debug_command_vs, 'vs')}

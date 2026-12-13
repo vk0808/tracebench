@@ -31,6 +31,13 @@ test('Windows service hosts stay separate, and a program started by another is i
   assert.equal(groupByApp([process(1, null, EDGE), process(2, 1, 'D:\\tools\\other.exe')]).length, 2);
 });
 
+test('Linux paths group an app with its helpers but not programs that only share a system folder', () => {
+  const firefox = '/usr/lib/firefox/firefox';
+  assert.equal(groupByApp([process(1, null, firefox), process(2, 1, '/usr/lib/firefox/plugin/host')]).length, 1);
+  assert.equal(groupByApp([process(1, null, '/usr/bin/bash'), process(2, 1, '/usr/bin/python3'), process(3, 1, '/home/me/tool')]).length, 3);
+  assert.equal(groupByApp([process(1, null, '/usr/bin/bash'), process(2, null, '/usr/bin/bash')]).length, 2);
+});
+
 test('separate launches of an installed app share a row, led by the larger tree', () => {
   const groups = groupByApp([process(1, null, EDGE), process(2, null, EDGE), process(3, 2, EDGE)]);
   assert.equal(groups.length, 1);

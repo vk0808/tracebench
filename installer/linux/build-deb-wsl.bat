@@ -37,7 +37,7 @@ echo [WSL] Executing installer/linux/build-deb.sh...
 
 set "VERSION_ARG="
 if not "%VERSION%"=="" set "VERSION_ARG=--version %VERSION%"
-wsl bash -c "cd '%WSL_PATH%' && dos2unix installer/linux/build-deb.sh 2>/dev/null || sed -i 's/\r$//' installer/linux/build-deb.sh && chmod +x installer/linux/build-deb.sh && ./installer/linux/build-deb.sh %VERSION_ARG% --arch %ARCH%"
+wsl bash -c "cd '%WSL_PATH%' && bash installer/linux/build-deb.sh %VERSION_ARG% --arch %ARCH%"
 
 if %ERRORLEVEL% neq 0 (
     echo.

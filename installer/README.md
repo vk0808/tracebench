@@ -41,13 +41,12 @@ Example:
 ```cmd
 .\installer\linux\build-deb-wsl.bat <version> amd64
 ```
-This automatically converts Windows workspace paths to `/mnt/...` in WSL, normalizes script line endings, and invokes the Debian packager inside your WSL environment.
+This converts the Windows workspace path to `/mnt/...` and runs the packager inside WSL. Rust and Node must be installed in WSL itself; the Windows installs are not used.
 
 #### 2. Building on Native Linux (Ubuntu / Debian / Fedora / Arch)
 Execute the POSIX shell script with CLI flags:
 ```bash
-chmod +x ./installer/linux/build-deb.sh
-./installer/linux/build-deb.sh --arch amd64
+bash installer/linux/build-deb.sh --arch amd64
 ```
 
 Supported Flags:
@@ -55,17 +54,20 @@ Supported Flags:
 * `--arch <arch>`: Sets target architecture (`amd64` or `arm64`, defaults to `amd64`).
 * `-h` or `--help`: Displays syntax and options.
 
+The script builds in `~/.cache/tracebench-build` (override with `TRACEBENCH_BUILD_DIR`), so a checkout shared with Windows keeps its own `node_modules` and `target`.
+
 * **Generated Output:** `dist-installer/tracebench_<version>_amd64.deb`
 * **Installing the .deb on Debian / Ubuntu / Mint:**
   ```bash
   sudo dpkg -i dist-installer/tracebench_<version>_amd64.deb
   ```
 * **Installed Structure on Linux:**
-  - `/usr/bin/tracebench` (launcher binary)
+  - `/usr/bin/tracebench` (launcher script)
   - `/usr/lib/tracebench/tracebench_backend` (Rust telemetry binary)
   - `/usr/lib/tracebench/dist/` (compiled production web assets)
   - `/usr/share/applications/tracebench.desktop` (XDG Desktop Entry)
   - `/usr/share/icons/hicolor/scalable/apps/tracebench.svg` (Application Icon)
+* **Data:** recordings and dumps are kept in `~/.local/share/tracebench` (`$XDG_DATA_HOME/tracebench`).
 
 ---
 
@@ -89,7 +91,7 @@ installer/
 
 ### Windows Requirements
 1. **Rust / Cargo**: Installed in `%USERPROFILE%\.cargo\bin` (or in `PATH`).
-2. **Node.js & npm**: Node 18+ for compiling the Vite/React frontend.
+2. **Node.js & npm**: Node 20.19+ or 22.12+ for compiling the Vite/React frontend.
 3. **NSIS (Nullsoft Scriptable Install System)**:
    - Typically installed at `C:\Program Files (x86)\NSIS\makensis.exe`.
    - Download from [nsis.sourceforge.io](https://nsis.sourceforge.io/) or install with winget:
@@ -101,11 +103,11 @@ installer/
 Install essential build tools on your Linux/WSL distribution:
 ```bash
 sudo apt update
-sudo apt install -y build-essential curl pkg-config libsqlite3-dev dpkg-dev
+sudo apt install -y build-essential curl dpkg-dev
 # Rust
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-# Node.js
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+# Node.js 22
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
 ```
 

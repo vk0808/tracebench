@@ -57,7 +57,14 @@ The builds are not code-signed, so Windows SmartScreen may warn the first time.
 
 TraceBench opens `http://127.0.0.1:4820` in your browser. Its console window is the running program: close it to stop. Starting it a second time just opens the dashboard again.
 
-Linux: a `.deb` can be built ([installer/README.md](installer/README.md)), but the Linux code has not been tested against this version.
+Linux: a `.deb` can be built ([installer/README.md](installer/README.md)). It has been tested only under WSL 1, not on a Linux machine.
+
+| On Linux | Status |
+| --- | --- |
+| Process list, apps, CPU, memory, threads, recording, comparison | Tested under WSL 1 |
+| Per-process disk rates, system handle count, network rates, memory dumps (needs `gdb`), desktop launcher | Not yet verified |
+| System disk and GPU figures, per-device hardware details | Not collected |
+| Crash capture, memory snapshots, per-process extra statistics, app icons, foreground app | Windows only |
 
 ## Using TraceBench
 

@@ -106,6 +106,7 @@ pub struct GpuDetails {
 
 #[derive(Serialize, Clone, Default)]
 pub struct SystemDetails {
+    pub platform: &'static str,
     pub static_ready: bool,
     pub serial_ports: Vec<String>,
     pub cpu: CpuDetails,
@@ -889,6 +890,14 @@ impl TelemetryEngine {
             uptime_secs,
         };
 
+        #[cfg(not(windows))]
+        let dynamic = {
+            let mut dynamic = dynamic;
+            let sys = self.sys.read();
+            (dynamic.physical_total, dynamic.physical_available) = (sys.total_memory(), sys.available_memory());
+            dynamic
+        };
+
         let installed: u64 = st.mem_modules.iter().map(|m| m.capacity).sum();
         let first_mod = st.mem_modules.first().cloned().unwrap_or_default();
         let m = |k: &str| dynamic.memory.get(k).copied().unwrap_or(0);
@@ -1026,7 +1035,7 @@ impl TelemetryEngine {
             })
             .collect();
 
-        SystemDetails { static_ready, serial_ports: self.serial_ports(), cpu, memory, disks, networks, gpus }
+        SystemDetails { platform: std::env::consts::OS, static_ready, serial_ports: self.serial_ports(), cpu, memory, disks, networks, gpus }
     }
 }
 
