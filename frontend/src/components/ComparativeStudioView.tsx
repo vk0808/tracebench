@@ -4,6 +4,7 @@ import { fetchSessions, compareSessions, fetchProcesses } from '../api';
 import { MetricCard } from './MetricCard';
 import { AppIcon } from './AppIcon';
 import { findInstance, identityOf, samplesAcrossRestarts } from './appIdentity';
+import { sampleTime } from './live/resources';
 import {
   formatBytes,
   formatBytesRate,
@@ -155,9 +156,10 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
   });
   const [showAddModal, setShowAddModal] = useState(false);
   const [addSearchTerm, setAddSearchTerm] = useState('');
-  const [windowPoints, setWindowPoints] = useState<number>(40); // Smooth fixed rolling window of 40 samples
-  const [isLiveTail, setIsLiveTail] = useState<boolean>(true);
-  const [sliderOffsetIndex, setSliderOffsetIndex] = useState<number>(0);
+const [windowMs, setWindowMs] = useState(30_000);
+  // null follows the newest sample; otherwise the clock time at the right edge
+  const [viewEnd, setViewEnd] = useState<number | null>(null);
+  const isLiveTail = viewEnd === null;
   const [colorPickerPid, setColorPickerPid] = useState<number | null>(null);
 
   // Close color picker on outside click
@@ -343,49 +345,30 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
     });
   }, [comparedApps, samplesByPid]);
 
-  // Maximum scrollable offset across all compared apps
-  const maxRefSamplesLen = useMemo(() => {
-    let max = 0;
+  // The span of clock time covered by any compared app
+  const { oldest, newest } = useMemo(() => {
+    let oldest = Infinity;
+    let newest = 0;
     for (const app of comparedApps) {
-      const len = (samplesAcrossRestarts(app, samplesByPid)).length;
-      if (len > max) max = len;
+      const list = samplesAcrossRestarts(app, samplesByPid);
+      if (list.length === 0) continue;
+      oldest = Math.min(oldest, sampleTime(list[0]));
+      newest = Math.max(newest, sampleTime(list[list.length - 1]));
     }
-    return max;
+    return { oldest: Math.min(oldest, newest), newest };
   }, [comparedApps, samplesByPid]);
+  const firstEnd = Math.min(oldest + windowMs, newest);
 
-  const maxSliderOffset = Math.max(0, maxRefSamplesLen - windowPoints);
+  const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour12: false });
 
-  // Smooth, non-jumping rolling time series alignment with scrollable historical window
+  // Every app is placed by clock time, so one watched later or restarted still lines up
   const { labels, streamDataByPid } = useMemo(() => {
-    // Determine the reference sample stream (the one with the most samples)
-    let refSamples: TelemetrySample[] = [];
-    for (const app of comparedApps) {
-      const s = samplesAcrossRestarts(app, samplesByPid);
-      if (s.length > refSamples.length) {
-        refSamples = s;
-      }
-    }
+    const end = viewEnd === null ? newest : Math.max(viewEnd, firstEnd);
+    const inView = (list: TelemetrySample[]) => list.filter((s) => sampleTime(s) > end - windowMs && sampleTime(s) <= end);
+    const windows = comparedApps.map((app) => inView(samplesAcrossRestarts(app, samplesByPid)));
+    const reference = windows.reduce((best, list) => (list.length > best.length ? list : best), [] as TelemetrySample[]);
+    const axis = reference.map(sampleTime);
 
-    // Take either live tail or past slice smoothly
-    let visibleRef: TelemetrySample[] = [];
-    if (isLiveTail || refSamples.length <= windowPoints) {
-      visibleRef = refSamples.slice(-windowPoints);
-    } else {
-      const safeOffset = Math.max(0, Math.min(sliderOffsetIndex, Math.max(0, refSamples.length - windowPoints)));
-      visibleRef = refSamples.slice(safeOffset, safeOffset + windowPoints);
-    }
-
-    // Format smooth wall-clock labels from the reference stream
-    const smoothLabels = visibleRef.map((s, idx) => {
-      const wallTime = s.wall_clock_ms || Date.now() - (visibleRef[visibleRef.length - 1].timestamp_ms - s.timestamp_ms);
-      const d = new Date(wallTime);
-      const h = d.getHours().toString().padStart(2, '0');
-      const m = d.getMinutes().toString().padStart(2, '0');
-      const sec = d.getSeconds().toString().padStart(2, '0');
-      return `${h}:${m}:${sec}`;
-    });
-
-    // Extract exact data arrays for each app aligned by length
     const dataMap: Record<
       number,
       {
@@ -401,57 +384,37 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
       }
     > = {};
 
-    for (const app of comparedApps) {
-      const allAppSamples = samplesAcrossRestarts(app, samplesByPid);
-      let appSamples: TelemetrySample[] = [];
-      if (isLiveTail || allAppSamples.length <= windowPoints) {
-        appSamples = allAppSamples.slice(-windowPoints);
-      } else {
-        const safeOffset = Math.max(0, Math.min(sliderOffsetIndex, Math.max(0, allAppSamples.length - windowPoints)));
-        appSamples = allAppSamples.slice(safeOffset, safeOffset + windowPoints);
-      }
-      
-      const appLabels = appSamples.map((s) => {
-        const wallTime = s.wall_clock_ms || Date.now();
-        const d = new Date(wallTime);
-        const h = d.getHours().toString().padStart(2, '0');
-        const m = d.getMinutes().toString().padStart(2, '0');
-        const sec = d.getSeconds().toString().padStart(2, '0');
-        return `${h}:${m}:${sec}`;
+    const cpu = (s: TelemetrySample) => Number(Math.min(s.cpu_total_pct, 100.0).toFixed(1));
+    const memory = (s: TelemetrySample) => Number((s.memory_rss_bytes / (1024 * 1024)).toFixed(1));
+    const disk = (s: TelemetrySample) => Number(((s.disk_read_bytes_sec + s.disk_write_bytes_sec) / (1024 * 1024)).toFixed(2));
+    const threads = (s: TelemetrySample) => s.thread_count;
+
+    comparedApps.forEach((app, index) => {
+      const own = windows[index];
+      // for each point on the shared axis, this app's latest reading if it is recent enough
+      let i = 0;
+      const aligned = axis.map((t) => {
+        while (i + 1 < own.length && sampleTime(own[i + 1]) <= t + 250) i++;
+        const s = own[i];
+        return s && sampleTime(s) <= t + 250 && t - sampleTime(s) < 1500 ? s : null;
       });
-
-      const rawCpu = appSamples.map((s) => Number(Math.min(s.cpu_total_pct, 100.0).toFixed(1)));
-      const rawMemory = appSamples.map((s) => Number((s.memory_rss_bytes / (1024 * 1024)).toFixed(1)));
-      const rawDisk = appSamples.map((s) =>
-        Number(((s.disk_read_bytes_sec + s.disk_write_bytes_sec) / (1024 * 1024)).toFixed(2))
-      );
-      const rawThreads = appSamples.map((s) => s.thread_count);
-
-      // In Overlaid mode, right-align data points by prefixing nulls so data array matches smoothLabels length exactly!
-      // This prevents the line from starting at the far left and jumping when new points arrive.
-      const padLen = Math.max(0, smoothLabels.length - rawCpu.length);
-      const prefixNulls: null[] = new Array(padLen).fill(null);
-
-      const alignedCpu: (number | null)[] = [...prefixNulls, ...rawCpu];
-      const alignedMemory: (number | null)[] = [...prefixNulls, ...rawMemory];
-      const alignedDisk: (number | null)[] = [...prefixNulls, ...rawDisk];
-      const alignedThreads: (number | null)[] = [...prefixNulls, ...rawThreads];
+      const column = (value: (s: TelemetrySample) => number) => aligned.map((s) => (s ? value(s) : null));
 
       dataMap[app.pid] = {
-        cpu: alignedCpu,
-        memory: alignedMemory,
-        disk: alignedDisk,
-        threads: alignedThreads,
-        rawCpu,
-        rawMemory,
-        rawDisk,
-        rawThreads,
-        labels: appLabels,
+        cpu: column(cpu),
+        memory: column(memory),
+        disk: column(disk),
+        threads: column(threads),
+        rawCpu: own.map(cpu),
+        rawMemory: own.map(memory),
+        rawDisk: own.map(disk),
+        rawThreads: own.map(threads),
+        labels: own.map((s) => clock(sampleTime(s))),
       };
-    }
+    });
 
-    return { labels: smoothLabels, streamDataByPid: dataMap };
-  }, [comparedApps, samplesByPid, windowPoints, isLiveTail, sliderOffsetIndex]);
+    return { labels: axis.map(clock), streamDataByPid: dataMap };
+  }, [comparedApps, samplesByPid, windowMs, viewEnd, newest, firstEnd]);
 
   // Historical runs loader
   useEffect(() => {
@@ -683,23 +646,23 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
             <div className="flex items-center gap-2 shrink-0">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Buffer:
+                Window:
               </span>
               <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl text-xs font-semibold">
                 {[
-                  { label: '20 pts (~10s)', pts: 20 },
-                  { label: '40 pts (~30s)', pts: 40 },
-                  { label: '80 pts (~1m)', pts: 80 },
-                  { label: '150 pts (~3m)', pts: 150 },
+                  { label: '10 s', ms: 10_000 },
+                  { label: '30 s', ms: 30_000 },
+                  { label: '60 s', ms: 60_000 },
+                  { label: '3 min', ms: 180_000 },
                 ].map((preset) => (
                   <button
                     key={preset.label}
                     onClick={() => {
-                      setWindowPoints(preset.pts);
-                      setIsLiveTail(true);
+                      setWindowMs(preset.ms);
+                      setViewEnd(null);
                     }}
                     className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                      windowPoints === preset.pts && isLiveTail
+                      windowMs === preset.ms && isLiveTail
                         ? 'bg-blue-600 text-white shadow-2xs'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
@@ -713,34 +676,31 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
             {/* Interactive Timeline Scrubber (Scroll to Past) */}
             <div className="flex-1 w-full flex items-center gap-3 px-2">
               <span className="text-xs font-mono text-slate-400 shrink-0">
-                {isLiveTail ? 'Live (Latest)' : `-${Math.max(0, Math.round((maxSliderOffset - sliderOffsetIndex) / 10))}s ago`}
+                {viewEnd === null ? 'Live (Latest)' : `-${Math.max(0, Math.round((newest - viewEnd) / 1000))}s ago`}
               </span>
               <input
                 type="range"
-                min={0}
-                max={maxSliderOffset}
-                value={isLiveTail ? maxSliderOffset : sliderOffsetIndex}
+                aria-label="Scroll through history"
+                min={firstEnd}
+                max={newest}
+                step={500}
+                value={viewEnd ?? newest}
                 onChange={(e) => {
                   const val = Number(e.target.value);
-                  setSliderOffsetIndex(val);
-                  if (val >= maxSliderOffset) {
-                    setIsLiveTail(true);
-                  } else {
-                    setIsLiveTail(false);
-                  }
+                  setViewEnd(val >= newest ? null : val);
                 }}
-                disabled={maxSliderOffset === 0}
+                disabled={firstEnd >= newest}
                 className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-blue-600 disabled:opacity-40"
               />
               <span className="text-xs font-mono text-slate-400 shrink-0">
-                {Math.round(maxRefSamplesLen / 10)}s Trace
+                {Math.round((newest - oldest) / 1000)}s of history
               </span>
             </div>
 
             {/* Live Tail Toggle Button */}
             <div className="flex items-center gap-2 shrink-0">
               <button
-                onClick={() => setIsLiveTail(true)}
+                onClick={() => setViewEnd(null)}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold font-mono border transition cursor-pointer ${
                   isLiveTail
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800/80 shadow-xs'

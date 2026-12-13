@@ -643,12 +643,11 @@ fn query_wlan() -> Vec<WlanInfo> {
     result
 }
 
-/// Starts the 1 Hz sampler (only works while a client is watching or a benchmark is recording).
+/// Starts the 1 Hz sampler. It runs with no client connected too, or the history would have holes.
 pub fn start_sampler(
     store: Arc<DetailsStore>,
     gpu_metrics: Arc<RwLock<(f32, u64)>>,
     per_iface: Arc<RwLock<(Instant, HashMap<String, (u64, u64)>, HashMap<String, (u64, u64)>)>>,
-    is_active: Arc<dyn Fn() -> bool + Send + Sync>,
 ) {
     #[cfg(windows)]
     {
@@ -678,7 +677,7 @@ pub fn start_sampler(
 
                 loop {
                     std::thread::sleep(Duration::from_millis(1000));
-                    if !is_active() || !pdh.collect() {
+                    if !pdh.collect() {
                         continue;
                     }
                     let mut d = DynamicDetails::default();
@@ -782,7 +781,7 @@ pub fn start_sampler(
     }
     #[cfg(not(windows))]
     {
-        let _ = (store, gpu_metrics, per_iface, is_active);
+        let _ = (store, gpu_metrics, per_iface);
     }
 }
 

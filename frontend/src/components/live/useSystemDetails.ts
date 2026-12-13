@@ -6,7 +6,7 @@ import type { History, Point } from './resources';
 const MAX_POINTS = 3600;
 
 /**
- * Polls the hardware snapshot once a second while visible. Device history comes from the backend,
+ * Polls the hardware snapshot twice a second while visible. Device history comes from the backend,
  * so time spent on another tab or page is still filled in.
  */
 export function useSystemDetails(enabled: boolean) {
@@ -43,7 +43,7 @@ export function useSystemDetails(enabled: boolean) {
       }
     };
     load();
-    const timer = setInterval(load, 1000);
+    const timer = setInterval(load, 500);
     return () => {
       cancelled = true;
       clearInterval(timer);

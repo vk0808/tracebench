@@ -293,10 +293,11 @@ fn union_targets(api: &HashSet<u32>, clients: &HashMap<u64, HashSet<u32>>, recor
     all.into_iter().collect()
 }
 
-/// Live view cadence (~2 Hz); recordings keep every 100ms tick.
-const LIVE_EMIT_INTERVAL: Duration = Duration::from_millis(480);
+/// Watched targets are sent every 500ms; recordings keep every 100ms tick.
 /// 10 minutes of live history at the live cadence.
 const LIVE_HISTORY_LEN: usize = 1200;
+/// The system keeps as long a history as the devices do, so their charts start together.
+const SYSTEM_HISTORY_MS: i64 = 3_600_000;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NetworkTotals {
@@ -639,7 +640,7 @@ pub fn instance_detail(cmdline: &[String]) -> String {
     cmdline
         .iter()
         .skip(1)
-        .find(|a| !a.starts_with('-') && !a.starts_with('/') && a.contains('.'))
+        .find(|a| !a.starts_with('-') && !a.starts_with('/') && a.contains('.') && !a.contains(['\n', ';', '{']))
         .map(|a| a.trim_matches('"').rsplit(['\\', '/']).next().unwrap_or_default().chars().take(60).collect())
         .unwrap_or_default()
 }
@@ -837,19 +838,10 @@ impl TelemetryEngine {
 
         engine.details.ensure_static_loading();
 
-        let engine_active = engine.clone();
-        crate::details::start_sampler(
-            details,
-            gpu_metrics.clone(),
-            engine.per_iface_metrics.clone(),
-            Arc::new(move || {
-                engine_active.sample_broadcaster.receiver_count() > 0 || engine_active.active_session.read().is_some()
-            }),
-        );
+        crate::details::start_sampler(details, gpu_metrics.clone(), engine.per_iface_metrics.clone());
 
         // Lightweight single-instance PDH sampler for system-wide Disk I/O & hardware-cycle OS CPU
         // (non-wildcard _Total counters only, ~0.01% CPU)
-        let engine_disk = engine.clone();
         tokio::spawn(async move {
             #[cfg(windows)]
             {
@@ -876,9 +868,7 @@ impl TelemetryEngine {
 
                 loop {
                     tokio::time::sleep(Duration::from_millis(1000)).await;
-                    let is_active = engine_disk.sample_broadcaster.receiver_count() > 0
-                        || engine_disk.active_session.read().is_some();
-                    if !is_active || !query_valid {
+                    if !query_valid {
                         continue;
                     }
                     unsafe {
@@ -1941,7 +1931,6 @@ impl TelemetryEngine {
         let mut sys_times_window: VecDeque<(Instant, (u64, u64, u64))> = VecDeque::with_capacity(16);
         let mut cached_os_cpu: (f32, f32, f32) = (0.0, 0.0, 0.0); // (total, user, kernel)
         let mut os_cpu_ready = !cfg!(windows);
-        let mut last_emit: HashMap<u32, Instant> = HashMap::new();
         let mut first_seen: HashMap<u32, Instant> = HashMap::new();
         let mut tree_sampler = TreeSampler::default();
         let mut trees: HashMap<u32, TreeStats> = HashMap::new();
@@ -1971,13 +1960,17 @@ impl TelemetryEngine {
                 continue;
             }
             sample_counter = sample_counter.wrapping_add(1);
+            // Intervals are in 100ms ticks; an idle loop only runs once a second, so everything is due
+            let idle = !is_watching && !is_recording;
+            let every = |ticks: u64| idle || sample_counter % ticks == 1;
+            // Live samples leave twice a second, from readings taken on the same tick
+            let emit_due = every(5);
 
             let has_process_targets = target_pids.iter().any(|&p| p > 0);
             trees.retain(|p, _| target_pids.contains(p));
             first_seen.retain(|p, _| target_pids.contains(p));
 
-            let should_refresh_procs = sample_counter % 5 == 1;
-            if sample_counter % 10 == 1 {
+            if every(10) {
                 self.sys.write().refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
             }
 
@@ -1989,7 +1982,7 @@ impl TelemetryEngine {
                     *p > 0 && !trees.contains_key(p) && first_seen.get(p).map_or(true, |t| t.elapsed() < Duration::from_millis(1500))
                 });
                 // Recordings sample every tick so short-lived children (compilers, helpers) are not missed
-                if should_refresh_procs || awaiting_first_reading || is_recording {
+                if emit_due || awaiting_first_reading || is_recording {
                     #[cfg(windows)]
                     {
                         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
@@ -2041,7 +2034,7 @@ impl TelemetryEngine {
                 }
             }
             #[cfg(not(windows))]
-            if should_refresh_procs {
+            if emit_due {
                 let mut sys = self.sys.write();
                 sys.refresh_cpu_specifics(sysinfo::CpuRefreshKind::new().with_cpu_usage());
                 let g = sys.global_cpu_usage().clamp(0.0, 100.0);
@@ -2049,14 +2042,14 @@ impl TelemetryEngine {
             }
 
             let sys = self.sys.read();
-            if sample_counter % 5 == 1 {
+            if every(5) {
                 cached_fg_pid = self.get_foreground_pid();
             }
             let fg_pid = cached_fg_pid;
 
             // Sample live network throughput across Ethernet / Wi-Fi adapters every 10 samples
             let net_rates = {
-                let should_refresh_net = sample_counter % 10 == 1;
+                let should_refresh_net = every(10);
                 if should_refresh_net {
                     let mut net_guard = self.networks.write();
                     net_guard.refresh();
@@ -2150,7 +2143,7 @@ impl TelemetryEngine {
                 let now_ms = start_instant.elapsed().as_millis() as i64;
                 let sample = if target_pid == 0 {
                     #[cfg(windows)]
-                    let (_proc_count, thread_count, handle_count, commit_bytes) = if sample_counter % 10 == 1 || cached_global_threads == 0 {
+                    let (_proc_count, thread_count, handle_count, commit_bytes) = if every(10) || cached_global_threads == 0 {
                         let (p, t, h, c) = get_os_performance_info().unwrap_or((sys.processes().len() as u32, 1000, 50000, sys.used_memory()));
                         cached_global_threads = t;
                         cached_global_handles = h;
@@ -2241,14 +2234,16 @@ impl TelemetryEngine {
                     }
                 }
 
-                let due = last_emit.get(&target_pid).map_or(true, |t| t.elapsed() >= LIVE_EMIT_INTERVAL);
-                if high_rate || due {
-                    last_emit.insert(target_pid, Instant::now());
+                if high_rate || emit_due {
                     {
                         let mut hist = self.live_sample_history.write();
                         let queue = hist.entry(target_pid).or_insert_with(|| VecDeque::with_capacity(LIVE_HISTORY_LEN));
                         queue.push_back(sample.clone());
-                        if queue.len() > LIVE_HISTORY_LEN {
+                        if target_pid == 0 {
+                            while queue.front().is_some_and(|s| sample.wall_clock_ms.saturating_sub(s.wall_clock_ms) > SYSTEM_HISTORY_MS) {
+                                queue.pop_front();
+                            }
+                        } else if queue.len() > LIVE_HISTORY_LEN {
                             queue.pop_front();
                         }
                     }
@@ -2746,6 +2741,7 @@ mod tests {
         assert_eq!(cmd(&["python.exe", "D:\\jobs\\train.py", "--port", "5123"]), "train.py");
         assert_eq!(cmd(&["msedge.exe", "--type=renderer", "--renderer-client-id=44"]), "renderer");
         assert_eq!(cmd(&["notepad.exe"]), "");
+        assert_eq!(cmd(&["powershell.exe", "-Command", "$a = 1;\nGet-Item x.txt"]), "");
     }
 
     #[test]

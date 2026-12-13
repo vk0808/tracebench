@@ -3,7 +3,8 @@ import { ProcessDumpResult, ProcessInfo } from '../types';
 import { AppIcon } from './AppIcon';
 import { captureProcessDump } from '../api';
 import { DumpInspectorModal } from './DumpInspectorModal';
-import { Search, Play, Info, RefreshCw, Eye, Camera, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { Search, Play, Info, RefreshCw, Eye, Camera, ArrowUpDown, ArrowUp, ArrowDown, ChevronRight } from 'lucide-react';
+import { groupByApp, type ProcessGroup } from './processGroups';
 import { formatBytes, formatCpu, formatCount } from '../utils/formatters';
 
 interface ProcessExplorerViewProps {
@@ -12,6 +13,7 @@ interface ProcessExplorerViewProps {
   onRequestRecordProcess: (proc: ProcessInfo) => void;
   onLiveStreamProcess: (pid: number) => void;
   onRefresh?: () => void;
+  isActive?: boolean;
 }
 
 type SortKey = 'state' | 'name' | 'cpu' | 'mem' | 'threads';
@@ -22,6 +24,7 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
   onRequestRecordProcess,
   onLiveStreamProcess,
   onRefresh,
+  isActive = true,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'foreground' | 'high_cpu' | 'high_mem'>('all');
@@ -31,6 +34,25 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
   const [activeDumpResult, setActiveDumpResult] = useState<ProcessDumpResult | null>(null);
   const [dumpingPid, setDumpingPid] = useState<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+
+  // the backend pushes the table every 20s; keep it near Task Manager's pace only while it is on screen
+  const refresh = useRef(onRefresh);
+  refresh.current = onRefresh;
+  useEffect(() => {
+    if (!isActive) return;
+    const load = () => !document.hidden && refresh.current?.();
+    load();
+    const timer = setInterval(load, 2000);
+    return () => clearInterval(timer);
+  }, [isActive]);
+
+  const toggle = (pid: number) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(pid)) next.add(pid);
+      return next;
+    });
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -55,42 +77,66 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
     }
   };
 
+  const groups = useMemo(() => groupByApp(processes), [processes]);
+
   const filtered = useMemo(() => {
     const q = searchTerm.toLowerCase();
-    const list = processes.filter((p) => {
+    const list = groups.filter((g) => {
       const matchesSearch =
-        !q ||
-        p.name.toLowerCase().includes(q) ||
-        p.pid.toString().includes(q) ||
-        p.executable_path.toLowerCase().includes(q);
+        !q || g.members.some((p) => p.name.toLowerCase().includes(q) || p.pid.toString().includes(q) || p.executable_path.toLowerCase().includes(q));
 
       if (!matchesSearch) return false;
 
-      if (filterType === 'foreground') return p.is_foreground;
-      if (filterType === 'high_cpu') return p.cpu_usage > 1.0;
-      if (filterType === 'high_mem') return p.memory_rss > 100 * 1024 * 1024;
+      if (filterType === 'foreground') return g.foreground;
+      if (filterType === 'high_cpu') return g.cpu > 1.0;
+      if (filterType === 'high_mem') return g.memory > 100 * 1024 * 1024;
       return true;
     });
 
     const mult = sortDir === 'asc' ? 1 : -1;
-    return [...list].sort((a, b) => {
-      switch (sortKey) {
-        case 'state':
-          return (Number(a.is_foreground) - Number(b.is_foreground)) * mult;
-        case 'name':
-          return a.name.localeCompare(b.name) * mult;
-        case 'mem':
-          return (a.memory_rss - b.memory_rss) * mult;
-        case 'threads':
-          return (a.thread_count - b.thread_count) * mult;
-        case 'cpu':
-        default:
-          return (a.cpu_usage - b.cpu_usage) * mult;
-      }
-    });
-  }, [processes, searchTerm, filterType, sortKey, sortDir]);
+    const compare = {
+      name: (a: ProcessInfo, b: ProcessInfo) => a.name.localeCompare(b.name),
+      mem: (a: ProcessInfo, b: ProcessInfo) => a.memory_rss - b.memory_rss,
+      threads: (a: ProcessInfo, b: ProcessInfo) => a.thread_count - b.thread_count,
+      cpu: (a: ProcessInfo, b: ProcessInfo) => a.cpu_usage - b.cpu_usage,
+      state: (a: ProcessInfo, b: ProcessInfo) => Number(a.is_foreground) - Number(b.is_foreground),
+    }[sortKey];
+    const total = (g: ProcessGroup): ProcessInfo => ({ ...g.root, cpu_usage: g.cpu, memory_rss: g.memory, thread_count: g.threads, is_foreground: g.foreground });
+    return list
+      .map((g) => ({ ...g, members: [...g.members].sort((a, b) => compare(a, b) * mult) }))
+      .sort((a, b) => compare(total(a), total(b)) * mult);
+  }, [groups, searchTerm, filterType, sortKey, sortDir]);
 
-  const displayedRows = showAllRows ? filtered : filtered.slice(0, 100);
+  const shownGroups = showAllRows ? filtered : filtered.slice(0, 100);
+  const rows = shownGroups.flatMap((g) => {
+    const open = expanded.has(g.root.pid);
+    const head = {
+      proc: g.root,
+      key: `app:${g.root.pid}`,
+      child: false,
+      open,
+      count: g.members.length,
+      cpu: g.cpu,
+      memory: g.memory,
+      threads: g.threads,
+      foreground: g.foreground,
+    };
+    if (!open || g.members.length === 1) return [head];
+    return [
+      head,
+      ...g.members.map((p) => ({
+        proc: p,
+        key: `pid:${p.pid}`,
+        child: true,
+        open: false,
+        count: 1,
+        cpu: p.cpu_usage,
+        memory: p.memory_rss,
+        threads: p.thread_count,
+        foreground: p.is_foreground,
+      })),
+    ];
+  });
 
   const renderSortIcon = (key: SortKey) => {
     if (sortKey !== key) return <ArrowUpDown size={11} className="opacity-40" aria-hidden="true" />;
@@ -128,7 +174,7 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              All Workloads ({processes.length})
+              All ({groups.length} apps, {processes.length} processes)
             </button>
             <button
               onClick={() => setFilterType('foreground')}
@@ -198,41 +244,58 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                 </th>
                 <th className="py-3 px-4">
                   <button onClick={() => handleSort('threads')} className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer">
-                    Threads / Tree {renderSortIcon('threads')}
+                    Threads {renderSortIcon('threads')}
                   </button>
                 </th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs">
-              {displayedRows.length === 0 ? (
+              {rows.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-400">
                     No active processes matching the criteria
                   </td>
                 </tr>
               ) : (
-                displayedRows.map((proc) => {
+                rows.map(({ proc, key, child, open, count, cpu, memory, threads, foreground }) => {
+                  const isApp = count > 1;
                   return (
                     <tr
-                      key={proc.pid}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-900/50 transition-colors group cursor-pointer"
-                      onClick={() => onSelectProcessForInspect(proc.pid)}
+                      key={key}
+                      className={`hover:bg-slate-50 dark:hover:bg-slate-900/50 transition-colors group cursor-pointer ${child ? 'bg-slate-50/60 dark:bg-slate-950/40' : ''}`}
+                      onClick={() => (isApp ? toggle(proc.pid) : onSelectProcessForInspect(proc.pid))}
                     >
                       {/* Process Name with Real App Logo & PID */}
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-2.5">
+                        <div className={`flex items-center gap-2.5 ${child ? 'pl-10' : ''}`}>
+                          {!child &&
+                            (isApp ? (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggle(proc.pid);
+                                }}
+                                aria-expanded={open}
+                                aria-label={`${open ? 'Collapse' : 'Expand'} ${proc.name}`}
+                                className="rounded p-0.5 text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                              >
+                                <ChevronRight size={14} aria-hidden="true" className={open ? 'rotate-90' : ''} />
+                              </button>
+                            ) : (
+                              <span className="w-[18px] shrink-0" />
+                            ))}
                           <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
                             <AppIcon name={proc.name} pid={proc.pid} size={18} />
                           </div>
                           <div>
                             <div className="flex items-center gap-1.5 font-semibold text-[13px] text-slate-900 dark:text-slate-100">
                               {proc.name}
-                              {proc.is_foreground && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="Foreground window" />}
+                              {isApp && <span className="font-normal text-slate-500">({count})</span>}
+                              {foreground && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="Foreground window" />}
                             </div>
                             <div className="text-[10px] font-mono text-slate-400 font-normal">
-                              PID {proc.pid}
-                              {proc.detail ? ` · ${proc.detail}` : ''}
+                              {isApp ? `${count} processes` : `PID ${proc.pid}${proc.detail ? ` · ${proc.detail}` : ''}`}
                             </div>
                           </div>
                         </div>
@@ -251,19 +314,19 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                         <div className="flex items-center gap-2">
                           <span
                             className={`font-bold ${
-                              proc.cpu_usage > 10
+                              cpu > 10
                                 ? 'text-rose-600 dark:text-rose-400'
-                                : proc.cpu_usage > 2
+                                : cpu > 2
                                 ? 'text-amber-600 dark:text-amber-400'
                                 : 'text-slate-700 dark:text-slate-300'
                             }`}
                           >
-                            {formatCpu(proc.cpu_usage)}
+                            {formatCpu(cpu)}
                           </span>
                           <div className="w-16 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden hidden sm:block">
                             <div
                               className="h-full bg-blue-600 rounded-full"
-                              style={{ width: `${Math.min(Math.max(proc.cpu_usage, 0), 100)}%` }}
+                              style={{ width: `${Math.min(Math.max(cpu, 0), 100)}%` }}
                             />
                           </div>
                         </div>
@@ -271,20 +334,15 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
 
                       {/* Memory RSS */}
                       <td className="py-3 px-4 font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                        {formatBytes(proc.memory_rss)}
+                        {formatBytes(memory)}
                       </td>
 
                       {/* Threads & Children */}
                       <td className="py-3 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         <span className="font-mono text-slate-800 dark:text-slate-200 font-semibold">
-                          {formatCount(proc.thread_count)}
+                          {formatCount(threads)}
                         </span>{' '}
                         th
-                        {proc.children_pids.length > 0 && (
-                          <span className="ml-2 text-blue-600 dark:text-blue-400 text-[11px] font-semibold">
-                            (+{proc.children_pids.length} child)
-                          </span>
-                        )}
                       </td>
 
                       {/* Actions */}
@@ -328,7 +386,7 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                           <button
                             onClick={() => onRequestRecordProcess(proc)}
                             className="flex items-center gap-1 px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition shadow-xs cursor-pointer active:scale-95"
-                            title="Configure & Record Benchmark"
+                            title={isApp ? 'Record this app: its main process and everything it started' : 'Configure & Record Benchmark'}
                           >
                             <Play size={11} fill="currentColor" aria-hidden="true" />
                             Record
@@ -345,8 +403,8 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
         {filtered.length > 100 && (
           <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
             <span>
-              Showing <strong className="font-mono">{displayedRows.length}</strong> of{' '}
-              <strong className="font-mono">{filtered.length}</strong> matching processes
+              Showing <strong className="font-mono">{shownGroups.length}</strong> of{' '}
+              <strong className="font-mono">{filtered.length}</strong> matching apps
             </span>
             <button
               onClick={() => setShowAllRows((prev) => !prev)}

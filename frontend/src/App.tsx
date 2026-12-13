@@ -223,8 +223,8 @@ export const App: React.FC = () => {
       (sample) => {
         pendingSamples.push(sample);
         if (!flushTimer) {
-          // Repaint at most twice a second; recordings still receive every 100ms sample
-          const delay = document.hidden ? 2000 : 500;
+          // the backend sends all targets together, so a short wait still repaints once per batch
+          const delay = document.hidden ? 2000 : 60;
           flushTimer = setTimeout(flushBatch, delay);
         }
       },
@@ -514,7 +514,8 @@ export const App: React.FC = () => {
               handleSelectTargetPid(pid);
               setActiveTab('telemetry');
             }}
-            onRefresh={() => fetchProcesses().then(setProcesses)}
+            onRefresh={() => fetchProcesses().then(setProcesses).catch(() => {})}
+            isActive={activeTab === 'explorer'}
           />
         </div>
 
