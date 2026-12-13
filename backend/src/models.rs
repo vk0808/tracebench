@@ -246,7 +246,6 @@ pub struct ComparisonResult {
     pub session_a: BenchmarkSession,
     pub session_b: BenchmarkSession,
     pub duration_delta_ms: i64,
-    pub duration_speedup_pct: f32,
     pub cpu_core_seconds_a: f32,
     pub cpu_core_seconds_b: f32,
     pub cpu_core_seconds_delta_pct: f32,

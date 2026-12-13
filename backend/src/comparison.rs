@@ -27,12 +27,6 @@ pub fn compare_sessions(
     let dur_a = session_a.duration_ms.max(1);
     let dur_b = session_b.duration_ms.max(1);
     let dur_delta = dur_b - dur_a;
-    let speedup_pct = if dur_a > 0 {
-        ((dur_a as f32 - dur_b as f32) / dur_a as f32) * 100.0
-    } else {
-        0.0
-    };
-
     // Calculate total CPU core-seconds
     let cpu_core_sec_a = calculate_core_seconds(&samples_a, logical_cores(&session_a.hardware_snapshot));
     let cpu_core_sec_b = calculate_core_seconds(&samples_b, logical_cores(&session_b.hardware_snapshot));
@@ -80,7 +74,6 @@ pub fn compare_sessions(
         session_a,
         session_b,
         duration_delta_ms: dur_delta,
-        duration_speedup_pct: speedup_pct,
         cpu_core_seconds_a: cpu_core_sec_a,
         cpu_core_seconds_b: cpu_core_sec_b,
         cpu_core_seconds_delta_pct: cpu_delta_pct,
@@ -98,13 +91,13 @@ fn logical_cores(hardware: &serde_json::Value) -> f32 {
     hardware["cpu_logical_cores"].as_u64().unwrap_or(1).max(1) as f32
 }
 
-/// Each sample covers the time since the previous one (the first is assumed to cover 100ms).
+/// Each sample covers the time since the previous one (the first, the time since the recording began).
 fn calculate_core_seconds(samples: &[TelemetrySample], cores: f32) -> f32 {
     let mut prev = None;
     samples
         .iter()
         .map(|s| {
-            let dt_ms = prev.map_or(100, |p: i64| (s.timestamp_ms - p).clamp(0, 2000));
+            let dt_ms = prev.map_or(s.timestamp_ms.clamp(100, 2000), |p: i64| (s.timestamp_ms - p).clamp(0, 2000));
             prev = Some(s.timestamp_ms);
             (s.cpu_total_pct / 100.0) * cores * (dt_ms as f32 / 1000.0)
         })

@@ -331,13 +331,26 @@ async fn websocket_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, engine))
 }
 
+#[derive(Deserialize)]
+struct WatchMessage {
+    #[serde(rename = "type")]
+    kind: String,
+    pids: Vec<u32>,
+}
+
 async fn handle_socket(mut socket: WebSocket, engine: Arc<TelemetryEngine>) {
     let mut sample_rx = engine.sample_broadcaster.subscribe();
     let mut proc_rx = engine.process_broadcaster.subscribe();
+    let client = engine.register_client();
+    // None until the tab says what it watches; such clients (scripts) receive everything
+    let mut watch: Option<std::collections::HashSet<u32>> = None;
 
     loop {
         tokio::select! {
             Ok(sample) = sample_rx.recv() => {
+                if watch.as_ref().is_some_and(|w| !w.contains(&sample.pid)) {
+                    continue;
+                }
                 let payload = serde_json::json!({
                     "type": "telemetry_sample",
                     "data": sample
@@ -355,13 +368,22 @@ async fn handle_socket(mut socket: WebSocket, engine: Arc<TelemetryEngine>) {
                     break;
                 }
             }
-            msg = socket.recv() => {
-                if let Some(Ok(Message::Close(_))) | None = msg {
-                    break;
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(req) = serde_json::from_str::<WatchMessage>(&text) {
+                        if req.kind == "watch" {
+                            let pids: std::collections::HashSet<u32> = req.pids.into_iter().collect();
+                            engine.set_client_watch(client, pids.clone());
+                            watch = Some(pids);
+                        }
+                    }
                 }
+                Some(Ok(Message::Close(_))) | None => break,
+                _ => {}
             }
         }
     }
+    engine.drop_client(client);
 }
 
 #[derive(Deserialize)]

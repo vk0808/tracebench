@@ -54,6 +54,50 @@ const PALETTE = [
   { color: '#14b8a6', fill: 'rgba(20, 184, 166, 0.08)', name: 'Teal' },
 ];
 
+const RunComparison: React.FC<{ result: ComparisonResult }> = ({ result: r }) => {
+  const avgA = r.session_a.avg_cpu_pct ?? 0;
+  const avgB = r.session_b.avg_cpu_pct ?? 0;
+  const signed = (v: number) => {
+    const text = v.toFixed(1);
+    return Number(text) === 0 ? '0.0' : v > 0 ? `+${text}` : text;
+  };
+  const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+  const rows: [label: string, a: string, b: string, change: string][] = [
+    ['Average CPU', `${avgA.toFixed(1)}%`, `${avgB.toFixed(1)}%`, `${signed(avgB - avgA)} points`],
+    ['CPU time (core-seconds)', r.cpu_core_seconds_a.toFixed(1), r.cpu_core_seconds_b.toFixed(1), `${signed(r.cpu_core_seconds_delta_pct)}%`],
+    ['Peak memory', formatBytes(r.peak_rss_a), formatBytes(r.peak_rss_b), `${signed(r.peak_rss_delta_pct)}%`],
+    ['Recording length', seconds(r.session_a.duration_ms), seconds(r.session_b.duration_ms), `${signed(r.duration_delta_ms / 1000)} s`],
+  ];
+  return (
+    <div className="space-y-2">
+      <table className="w-full text-left text-[13px]">
+        <thead className="text-xs text-slate-500">
+          <tr>
+            <th className="py-1.5 font-normal">Measure</th>
+            <th className="py-1.5 text-right font-normal">Run A</th>
+            <th className="py-1.5 text-right font-normal">Run B</th>
+            <th className="py-1.5 text-right font-normal">B vs A</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+          {rows.map(([label, a, b, change]) => (
+            <tr key={label}>
+              <td className="py-1.5">{label}</td>
+              <td className="readout py-1.5 text-right">{a}</td>
+              <td className="readout py-1.5 text-right">{b}</td>
+              <td className="readout py-1.5 text-right font-semibold">{change}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-xs text-slate-500">
+        TraceBench does not know when your workload started or finished, so recording length is not a speed result. CPU time
+        compares fairly only when both recordings cover the same work.
+      </p>
+    </div>
+  );
+};
+
 interface ComparativeStudioViewProps {
   processes: ProcessInfo[];
   samplesByPid: Record<number, TelemetrySample[]>;
@@ -918,42 +962,12 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
             disabled={historicalLoading || !sessionAId || !sessionBId}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs transition shadow-xs cursor-pointer"
           >
-            {historicalLoading ? 'Computing Matrix...' : 'Compute Comparative Matrix & Speedup Delta'}
+            {historicalLoading ? 'Comparing…' : 'Compare runs'}
           </button>
 
           {historicalComparison && (
             <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Speedup %</span>
-                  <span
-                    className={`text-xl font-bold font-mono ${
-                      historicalComparison.duration_speedup_pct >= 0 ? 'text-emerald-500' : 'text-rose-500'
-                    }`}
-                  >
-                    {historicalComparison.duration_speedup_pct > 0 ? '+' : ''}
-                    {historicalComparison.duration_speedup_pct.toFixed(2)}%
-                  </span>
-                </div>
-                <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-                  <span className="text-[10px] text-slate-400 uppercase font-mono block">CPU Energy Delta</span>
-                  <span className="text-xl font-bold font-mono text-cyan-500">
-                    {(historicalComparison.cpu_core_seconds_b - historicalComparison.cpu_core_seconds_a).toFixed(2)}s
-                  </span>
-                </div>
-                <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Peak RAM Delta</span>
-                  <span className="text-xl font-bold font-mono text-indigo-500">
-                    {historicalComparison.peak_rss_delta_mb.toFixed(1)} MB
-                  </span>
-                </div>
-                <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Duration Delta</span>
-                  <span className="text-xl font-bold font-mono text-amber-500">
-                    {(historicalComparison.duration_delta_ms / 1000).toFixed(2)}s
-                  </span>
-                </div>
-              </div>
+              <RunComparison result={historicalComparison} />
             </div>
           )}
         </div>

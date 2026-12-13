@@ -38,11 +38,8 @@ export const BenchmarkPdfReportModal: React.FC<BenchmarkPdfReportModalProps> = (
     const cpuVals = samples.map((s) => s.cpu_total_pct).sort((a, b) => a - b);
     const userVals = samples.map((s) => s.cpu_user_pct);
     const kernelVals = samples.map((s) => s.cpu_kernel_pct);
-    const rssVals = samples.map((s) =>
-      session.app_name.includes('Operating System')
-        ? s.memory_rss_bytes
-        : (s.self_memory_rss_bytes && s.self_memory_rss_bytes > 0 ? s.self_memory_rss_bytes : s.memory_rss_bytes)
-    );
+    // Private working set of the whole tree (system sessions: memory in use)
+    const rssVals = samples.map((s) => s.memory_rss_bytes);
     const vszVals = samples.map((s) => s.memory_vsz_bytes);
     const threadVals = samples.map((s) => s.thread_count);
     const handleVals = samples.map((s) => s.handle_count);
@@ -60,6 +57,7 @@ export const BenchmarkPdfReportModal: React.FC<BenchmarkPdfReportModalProps> = (
     const rssDelta = finalRss - initialRss;
 
     return {
+      isSystem: samples.length > 0 ? samples[0].pid === 0 : session.app_name.includes('Operating System'),
       hasSamples: samples.length > 0,
       cpuMin: cpuVals.length ? min(cpuVals) : 0,
       cpuAvg: cpuVals.length ? avg(cpuVals) : session.avg_cpu_pct,
@@ -318,13 +316,13 @@ export const BenchmarkPdfReportModal: React.FC<BenchmarkPdfReportModalProps> = (
                   </tr>
                   {stats.hasSamples && (
                     <>
-                      <tr>
+                      {stats.isSystem && <tr>
                         <td className="py-2 pr-3 font-sans font-semibold text-slate-800">Network Throughput (RX / TX)</td>
                         <td className="py-2 px-2 text-right text-slate-400">—</td>
                         <td className="py-2 px-2 text-right text-slate-400">—</td>
                         <td className="py-2 px-2 text-right text-slate-600">RX Peak: {formatBytesRate(stats.netRxPeak)}</td>
                         <td className="py-2 pl-2 text-right text-slate-800">TX Peak: {formatBytesRate(stats.netTxPeak)}</td>
-                      </tr>
+                      </tr>}
                       <tr>
                         <td className="py-2 pr-3 font-sans font-semibold text-slate-800">Threads &amp; Kernel Handles</td>
                         <td className="py-2 px-2 text-right text-slate-400">—</td>
@@ -340,6 +338,11 @@ export const BenchmarkPdfReportModal: React.FC<BenchmarkPdfReportModalProps> = (
                   )}
                 </tbody>
               </table>
+              {!stats.isSystem && (
+                <p className="text-[10px] text-slate-500">
+                  Figures cover the process and its children. Network and GPU use are not measured per process.
+                </p>
+              )}
             </div>
 
             {/* Hardware Baseline Snapshot */}

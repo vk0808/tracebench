@@ -5,7 +5,8 @@ import {
   fetchProcesses,
   fetchRecentHistory,
   fetchSessions,
-  setMonitoredTargets,
+  watchTargets,
+  fetchSessionSamples,
   startBenchmarkSession,
   stopBenchmarkSession,
   subscribeWebSocket,
@@ -120,12 +121,12 @@ export const App: React.FC = () => {
     }
   });
 
-  // App is the only writer of the backend's monitored targets; views must not overwrite each other's
+  // App alone declares this tab's targets; views must not overwrite each other's
   useEffect(() => {
     const targets = new Set([selectedPid]);
     if (activeTab === 'compare') comparedPids.forEach((p) => targets.add(p));
     if (activeTab === 'process_details' && detailsPid !== null) targets.add(detailsPid);
-    setMonitoredTargets([...targets]).catch(() => {});
+    watchTargets([...targets]);
   }, [activeTab, selectedPid, detailsPid, comparedPids]);
 
   // Modal States
@@ -258,9 +259,11 @@ export const App: React.FC = () => {
             setSamplesByPid((prev) => {
               const existing = prev[selectedPid] || [];
               const map = new Map<number, TelemetrySample>();
-              existing.forEach((s) => map.set(s.timestamp_ms, s));
-              history[selectedPid].forEach((s) => map.set(s.timestamp_ms, s));
-              const merged = Array.from(map.values()).sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+              // timestamp_ms restarts at zero when a recording begins (possibly in another tab)
+              const at = (s: TelemetrySample) => s.wall_clock_ms || s.timestamp_ms;
+              existing.forEach((s) => map.set(at(s), s));
+              history[selectedPid].forEach((s) => map.set(at(s), s));
+              const merged = Array.from(map.values()).sort((a, b) => at(a) - at(b));
               const trimmed = merged.length > 3600 ? merged.slice(merged.length - 3600) : merged;
               return { ...prev, [selectedPid]: trimmed };
             });
@@ -338,7 +341,8 @@ export const App: React.FC = () => {
       setActiveSession(null);
       refreshSessions();
       setCompletedSession(finished);
-      setCompletedSamples(samplesByPid[selectedPid] || []);
+      // Report on what was saved, not on whatever this tab happened to buffer
+      setCompletedSamples(await fetchSessionSamples(finished.session_id));
       setShowReportModal(true);
     } catch (err: any) {
       alert(`Failed to stop session: ${err.message}`);

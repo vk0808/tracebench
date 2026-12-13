@@ -92,7 +92,6 @@ export interface ComparisonResult {
   session_a: BenchmarkSession;
   session_b: BenchmarkSession;
   duration_delta_ms: number;
-  duration_speedup_pct: number;
   cpu_core_seconds_a: number;
   cpu_core_seconds_b: number;
   cpu_core_seconds_delta_pct: number;

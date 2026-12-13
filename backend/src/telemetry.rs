@@ -299,6 +299,18 @@ unsafe fn enable_debug_privilege() {
     }
 }
 
+const RECORDING_BUSY: &str = "A recording is already running. Stop it before starting another.";
+
+/// Everything any tab or script is watching, plus the recorded process; never empty.
+fn union_targets(api: &HashSet<u32>, clients: &HashMap<u64, HashSet<u32>>, recorded: Option<u32>) -> Vec<u32> {
+    let mut all: HashSet<u32> = api.iter().chain(clients.values().flatten()).copied().collect();
+    all.extend(recorded);
+    if all.is_empty() {
+        all.insert(0);
+    }
+    all.into_iter().collect()
+}
+
 /// Live view cadence (~2 Hz); recordings keep every 100ms tick.
 const LIVE_EMIT_INTERVAL: Duration = Duration::from_millis(480);
 /// 10 minutes of live history at the live cadence.
@@ -341,7 +353,11 @@ pub struct TelemetryEngine {
     pub details: Arc<crate::details::DetailsStore>,
     pub db: Database,
     pub active_session: Arc<RwLock<Option<ActiveSessionState>>>,
+    /// Targets set through the HTTP API (scripts, diagnostic flights).
     pub live_monitored_pids: Arc<RwLock<HashSet<u32>>>,
+    /// Targets declared by each connected dashboard tab; the sampler covers the union.
+    pub client_watches: Arc<RwLock<HashMap<u64, HashSet<u32>>>>,
+    next_client_id: Arc<std::sync::atomic::AtomicU64>,
     pub live_start_instant: Arc<RwLock<Instant>>,
     pub sample_broadcaster: broadcast::Sender<TelemetrySample>,
     pub process_broadcaster: broadcast::Sender<Vec<ProcessSummary>>,
@@ -928,6 +944,8 @@ impl TelemetryEngine {
             db,
             active_session: Arc::new(RwLock::new(None)),
             live_monitored_pids: Arc::new(RwLock::new(initial_pids)),
+            client_watches: Arc::new(RwLock::new(HashMap::new())),
+            next_client_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             live_start_instant: Arc::new(RwLock::new(Instant::now())),
             sample_broadcaster: sample_tx,
             process_broadcaster: proc_tx,
@@ -1022,6 +1040,18 @@ impl TelemetryEngine {
         });
 
         engine
+    }
+
+    pub fn register_client(&self) -> u64 {
+        self.next_client_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_client_watch(&self, client: u64, pids: HashSet<u32>) {
+        self.client_watches.write().insert(client, pids);
+    }
+
+    pub fn drop_client(&self, client: u64) {
+        self.client_watches.write().remove(&client);
     }
 
     pub fn set_monitored_pid(&self, pid: Option<u32>) {
@@ -1445,6 +1475,9 @@ impl TelemetryEngine {
             let mut flights = self.active_flight_recordings.write();
             flights.remove(&target_pid)
         };
+        if target_pid != 0 {
+            self.remove_monitored_pid(target_pid);
+        }
         let (start_inst, proc_name, samples) = flight_data.ok_or_else(|| format!("No active diagnostic flight found for PID {}", target_pid))?;
         let duration_secs = start_inst.elapsed().as_secs_f64();
         let clean_name = proc_name.replace(|c: char| !c.is_alphanumeric() && c != '_' && c != '-', "_");
@@ -1504,7 +1537,6 @@ impl TelemetryEngine {
         lock.insert(pid);
     }
 
-    #[allow(dead_code)]
     pub fn remove_monitored_pid(&self, pid: u32) {
         let mut lock = self.live_monitored_pids.write();
         lock.remove(&pid);
@@ -2069,6 +2101,7 @@ impl TelemetryEngine {
         let mut cached_os_cpu: (f32, f32, f32) = (0.0, 0.0, 0.0); // (total, user, kernel)
         let mut os_cpu_ready = !cfg!(windows);
         let mut last_emit: HashMap<u32, Instant> = HashMap::new();
+        let mut first_seen: HashMap<u32, Instant> = HashMap::new();
         let mut cached_tree_private_ws: HashMap<u32, u64> = HashMap::new();
         let mut cached_tree_fault_rate: HashMap<u32, u32> = HashMap::new();
         let mut prev_tree_faults: HashMap<u32, (Instant, u64)> = HashMap::new();
@@ -2083,27 +2116,19 @@ impl TelemetryEngine {
             interval.tick().await;
             tick_counter = tick_counter.wrapping_add(1);
 
-            let (target_pids, session_id, start_instant, is_recording, record_pid) = {
-                let lock = self.active_session.read();
-                if let Some(ref state) = *lock {
-                    (
-                        vec![state.target_pid],
-                        state.session.session_id.clone(),
-                        state.start_instant,
-                        true,
-                        state.target_pid,
-                    )
-                } else {
-                    let pids_lock = self.live_monitored_pids.read();
-                    let list: Vec<u32> = if pids_lock.is_empty() {
-                        vec![0]
-                    } else {
-                        pids_lock.iter().cloned().collect()
-                    };
-                    let t_start = *self.live_start_instant.read();
-                    (list, "live_preview".to_string(), t_start, false, 0)
-                }
-            };
+            let recording = self
+                .active_session
+                .read()
+                .as_ref()
+                .map(|s| (s.target_pid, s.session.session_id.clone(), s.start_instant));
+            let is_recording = recording.is_some();
+            let live_start = *self.live_start_instant.read();
+            // A recording must not stop other tabs from seeing their own targets
+            let target_pids = union_targets(
+                &self.live_monitored_pids.read(),
+                &self.client_watches.read(),
+                recording.as_ref().map(|r| r.0),
+            );
 
             // Adaptive power-efficiency: When no client is watching via WS and no benchmark is recording,
             // throttle sampling to 1 Hz (every 10 ticks) to maintain background history while consuming <0.1% CPU.
@@ -2114,6 +2139,8 @@ impl TelemetryEngine {
             sample_counter = sample_counter.wrapping_add(1);
 
             let has_process_targets = target_pids.iter().any(|&p| p > 0);
+            cached_tree_cpu.retain(|p, _| target_pids.contains(p));
+            first_seen.retain(|p, _| target_pids.contains(p));
 
             // Update process tree, thread counts & handle counts only every 30 samples (3s live / 30s idle)
             let should_refresh_tree = has_process_targets && (sample_counter % 30 == 1 || target_pids.iter().any(|&p| p > 0 && !cached_tree_pids.contains_key(&p)));
@@ -2231,7 +2258,11 @@ impl TelemetryEngine {
 
             // Per-process CPU (user/kernel) from real kernel/user time deltas, Task Manager style
             #[cfg(windows)]
-            if has_process_targets && should_refresh_procs {
+            // A newly watched target is measured on the next 100ms tick so recordings keep their start
+            let awaiting_first_reading = target_pids.iter().any(|p| {
+                *p > 0 && !cached_tree_cpu.contains_key(p) && first_seen.get(p).map_or(true, |t| t.elapsed() < Duration::from_millis(1500))
+            });
+            if has_process_targets && (should_refresh_procs || awaiting_first_reading) {
                 let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
                 let uniq: HashSet<u32> = all_pids_to_refresh.iter().map(|p| p.as_u32()).collect();
                 let uniq: Vec<u32> = uniq.into_iter().collect();
@@ -2241,14 +2272,19 @@ impl TelemetryEngine {
                         continue;
                     }
                     let (mut u, mut k) = (0.0f32, 0.0f32);
+                    let mut measured = false;
                     let members: Vec<u32> = cached_tree_pids.get(&t).map(|s| s.iter().copied().collect()).unwrap_or_else(|| vec![t]);
                     for p in members {
                         if let Some(&(pu, pk)) = per_pid.get(&p) {
                             u += pu;
                             k += pk;
+                            measured = true;
                         }
                     }
-                    cached_tree_cpu.insert(t, ((u + k).min(100.0), u, k));
+                    // The first pass has no delta to compare against; do not record that as 0% CPU
+                    if measured || cached_tree_cpu.contains_key(&t) {
+                        cached_tree_cpu.insert(t, ((u + k).min(100.0), u, k));
+                    }
                 }
             }
 
@@ -2316,7 +2352,6 @@ impl TelemetryEngine {
             }
 
             let sys = self.sys.read();
-            let now_ms = start_instant.elapsed().as_millis() as i64;
             #[cfg(not(windows))]
             let num_cpus = std::thread::available_parallelism()
                 .map(|n| n.get())
@@ -2409,6 +2444,20 @@ impl TelemetryEngine {
                 if target_pid == 0 && !os_cpu_ready {
                     continue;
                 }
+                // Wait briefly for a first CPU reading; processes that deny access are reported after that anyway
+                if cfg!(windows)
+                    && target_pid > 0
+                    && !cached_tree_cpu.contains_key(&target_pid)
+                    && first_seen.entry(target_pid).or_insert_with(Instant::now).elapsed() < Duration::from_millis(1500)
+                {
+                    continue;
+                }
+                let recorded = recording.as_ref().filter(|r| r.0 == target_pid);
+                let (session_id, start_instant) = match recorded {
+                    Some((_, id, start)) => (id.clone(), *start),
+                    None => ("live_preview".to_string(), live_start),
+                };
+                let now_ms = start_instant.elapsed().as_millis() as i64;
                 let sample = if target_pid == 0 {
                     #[cfg(windows)]
                     let (_proc_count, thread_count, handle_count, commit_bytes) = if sample_counter % 10 == 1 || cached_global_threads == 0 {
@@ -2539,7 +2588,7 @@ impl TelemetryEngine {
                     }
                 };
 
-                let mut high_rate = is_recording;
+                let mut high_rate = recorded.is_some();
                 {
                     let mut flights = self.active_flight_recordings.write();
                     if let Some((_, _, ref mut flight_samples)) = flights.get_mut(&target_pid) {
@@ -2562,7 +2611,7 @@ impl TelemetryEngine {
                     let _ = self.sample_broadcaster.send(sample.clone());
                 }
 
-                if is_recording && target_pid == record_pid {
+                if recorded.is_some() {
                     let mut should_flush = false;
                     let mut samples_to_flush = Vec::new();
                     {
@@ -2628,6 +2677,9 @@ impl TelemetryEngine {
         test_conditions: Option<String>,
         user_metadata: Option<serde_json::Value>,
     ) -> Result<BenchmarkSession, String> {
+        if self.active_session.read().is_some() {
+            return Err(RECORDING_BUSY.to_string());
+        }
         let stack = self
             .get_detailed_process_stack(pid)
             .ok_or_else(|| format!("Target with ID {} not found", pid))?;
@@ -2705,6 +2757,10 @@ impl TelemetryEngine {
             .map_err(|e| format!("Failed to create session in SQLite: {:?}", e))?;
 
         let mut lock = self.active_session.write();
+        if lock.is_some() {
+            let _ = self.db.delete_session(&session_id);
+            return Err(RECORDING_BUSY.to_string());
+        }
         *lock = Some(ActiveSessionState {
             session: session.clone(),
             target_pid: pid,
@@ -3005,6 +3061,16 @@ mod tests {
         assert!(s.private_ws.abs_diff(direct.private_ws) < MB4, "private WS snapshot={} direct={}", s.private_ws, direct.private_ws);
         assert!(s.commit.abs_diff(direct.commit) < 2 * MB4, "commit snapshot={} direct={}", s.commit, direct.commit);
         assert!(snap.len() > 20);
+    }
+
+    #[test]
+    fn test_union_of_tab_targets_keeps_every_tab_and_the_recording() {
+        let api = HashSet::from([0]);
+        let clients = HashMap::from([(1, HashSet::from([10])), (2, HashSet::from([10, 20]))]);
+        let mut got = union_targets(&api, &clients, Some(30));
+        got.sort();
+        assert_eq!(got, vec![0, 10, 20, 30]);
+        assert_eq!(union_targets(&HashSet::new(), &HashMap::new(), None), vec![0]);
     }
 
     #[test]

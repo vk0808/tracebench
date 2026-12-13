@@ -32,7 +32,7 @@ Every benchmark run automatically snapshots:
 ### 5. Comparative Benchmark & Variant Studio
 - Pair any two runs (e.g. *Run A Baseline* vs *Run B Candidate Variant*).
 - **Normalized Timeline Interpolation ($0\% \to 100\%$):** Normalizes runs of varying durations to compare execution phases side-by-side.
-- **Delta KPIs:** Speedup %, Duration delta ($\Delta t$), Total CPU Core-Seconds (energy load), Peak RAM delta, and Total I/O delta.
+- **Delta KPIs:** average CPU, CPU time in core-seconds, recording length, Peak RAM delta, and Total I/O delta.
 
 ### 6. Report export
 - PDF export of a recorded run.

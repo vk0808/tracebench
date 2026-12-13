@@ -232,9 +232,10 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
         s.memory_vsz_bytes,
         s.disk_read_bytes_sec,
         s.disk_write_bytes_sec,
-        s.net_recv_bytes_sec || 0,
-        s.net_sent_bytes_sec || 0,
-        s.gpu_util_pct?.toFixed(1) || 0,
+        // network and GPU are system-wide, so they are left empty for process recordings
+        s.pid === 0 ? s.net_recv_bytes_sec : '',
+        s.pid === 0 ? s.net_sent_bytes_sec : '',
+        s.pid === 0 ? (s.gpu_util_pct?.toFixed(1) ?? '') : '',
         s.thread_count,
         s.handle_count,
       ]);
@@ -356,7 +357,7 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
                   : `Selected ${selectedSessionIds.length} trace${selectedSessionIds.length > 1 ? 's' : ''} (select 2 to compare)`}
               </span>
               <p className="text-xs text-blue-100">
-                Overlay time series, evaluate CPU core-seconds speedup, and calculate memory deltas
+                Overlay time series, compare CPU time and peak memory
               </p>
             </div>
           </div>

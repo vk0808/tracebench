@@ -38,22 +38,6 @@ export async function fetchProcessStack(pid: number): Promise<DetailedProcessSta
   return data.stack;
 }
 
-export async function selectMonitoredProcess(pid: number | null): Promise<void> {
-  await fetch(`${API_BASE}/api/monitor/select`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pid }),
-  });
-}
-
-export async function setMonitoredTargets(pids: number[]): Promise<void> {
-  await fetch(`${API_BASE}/api/monitor/targets`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pids }),
-  });
-}
-
 export async function fetchRecentHistory(pids: number[]): Promise<Record<number, TelemetrySample[]>> {
   try {
     const query = pids.length > 0 ? `?pids=${pids.join(',')}` : '';
@@ -198,6 +182,19 @@ export async function compareSessions(
   return data.comparison;
 }
 
+let socket: WebSocket | null = null;
+let watched: number[] = [0];
+
+function sendWatch() {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'watch', pids: watched }));
+}
+
+/** Declares which processes this tab wants sampled; other tabs keep their own. */
+export function watchTargets(pids: number[]): void {
+  watched = pids;
+  sendWatch();
+}
+
 export function subscribeWebSocket(
   onSample: (sample: TelemetrySample) => void,
   onProcessUpdate: (procs: ProcessInfo[]) => void,
@@ -208,8 +205,10 @@ export function subscribeWebSocket(
 
   function connect() {
     ws = new WebSocket(WS_BASE);
+    socket = ws;
 
     ws.onopen = () => {
+      sendWatch();
       onStatusChange?.(true);
     };
 
