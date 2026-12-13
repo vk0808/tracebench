@@ -1,5 +1,5 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { ChevronDown, Info, Pause, Play, Square, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Info, Maximize2, Minimize2, Pause, Play, Square, X } from 'lucide-react';
 import type { BenchmarkSession, ProcessInfo, TelemetrySample } from '../types';
 import { addSessionAnnotation } from '../api';
 import { AppIcon } from './AppIcon';
@@ -7,6 +7,7 @@ import { TraceChart } from './TraceChart';
 import { TargetPicker } from './live/TargetPicker';
 import { buildResources, sampleTime, type History, type Resource } from './live/resources';
 import { useSystemDetails } from './live/useSystemDetails';
+import { exportLive } from './live/exporting';
 
 interface LiveTelemetryViewProps {
   activeSession: BenchmarkSession | null;
@@ -23,16 +24,26 @@ interface LiveTelemetryViewProps {
 }
 
 const WINDOWS = [
+  { label: '10 s', ms: 10_000 },
+  { label: '30 s', ms: 30_000 },
   { label: '60 s', ms: 60_000 },
   { label: '5 min', ms: 300_000 },
   { label: '10 min', ms: 600_000 },
+  { label: '30 min', ms: 1_800_000 },
+  { label: 'All', ms: 0 },
 ];
+
+/** What the charts show: the window length (0 = everything) and its right edge (null = follow live). */
+interface View {
+  span: number;
+  end: number | null;
+}
 
 const BUTTON = 'flex items-center gap-2 rounded-lg px-3.5 py-2 text-[13px] font-semibold cursor-pointer disabled:cursor-default disabled:opacity-50';
 const QUIET = `${BUTTON} border border-slate-200 bg-white hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800`;
 const PANEL = 'rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900';
 
-const RailItem: React.FC<{ r: Resource; selected: boolean; windowMs: number; onSelect: () => void }> = ({ r, selected, windowMs, onSelect }) => (
+const RailItem: React.FC<{ r: Resource; selected: boolean; windowMs: number; end?: number; onSelect: () => void }> = ({ r, selected, windowMs, end, onSelect }) => (
   <button
     role="tab"
     aria-selected={selected}
@@ -42,7 +53,7 @@ const RailItem: React.FC<{ r: Resource; selected: boolean; windowMs: number; onS
     }`}
   >
     <span className="h-11 w-16 shrink-0 border" style={{ borderColor: `${r.color}80` }}>
-      <TraceChart bare className="h-full w-full" series={r.series.slice(0, 1)} times={r.times} windowMs={windowMs} max={r.max} format={r.format} />
+      <TraceChart bare className="h-full w-full" series={r.series.slice(0, 1)} times={r.times} windowMs={windowMs} end={end} max={r.max} format={r.format} />
     </span>
     <span className="min-w-0">
       <span className="block truncate text-[13px] font-semibold">{r.name}</span>
@@ -51,13 +62,40 @@ const RailItem: React.FC<{ r: Resource; selected: boolean; windowMs: number; onS
   </button>
 );
 
-const Detail: React.FC<{ r: Resource; windowMs: number }> = ({ r, windowMs }) => {
-  const labels = useMemo(() => r.times.map((t) => new Date(t).toLocaleTimeString([], { hour12: false })), [r.times]);
+interface DetailProps {
+  r: Resource;
+  windowMs: number;
+  end?: number;
+  onPan: (deltaMs: number) => void;
+  onZoom: (factor: number, anchor: number) => void;
+}
+
+const Detail: React.FC<DetailProps> = ({ r, windowMs, end, onPan, onZoom }) => {
+  const [maximized, setMaximized] = useState(false);
+  const labels = useMemo(() => r.times.map((t) => new Date(t).toLocaleString([], { hour12: false })), [r.times]);
+  const last = end ?? r.times[r.times.length - 1] ?? 0;
+  const inView = r.series[0].values.filter((v, i): v is number => v !== null && r.times[i] >= last - windowMs && r.times[i] <= last);
+
+  useEffect(() => {
+    if (!maximized) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMaximized(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [maximized]);
+
   return (
-    <section className={`${PANEL} p-4 sm:p-6`} aria-live="off">
-      <header className="flex flex-wrap items-baseline justify-between gap-x-4">
+    <section className={`${PANEL} p-4 sm:p-6 ${maximized ? 'fixed inset-2 z-50 overflow-y-auto' : ''}`} aria-live="off">
+      <header className="flex flex-wrap items-baseline gap-x-4">
         <h2 className="readout text-3xl font-semibold">{r.name}</h2>
-        {r.device && <p className="truncate text-sm text-slate-600 dark:text-slate-300">{r.device}</p>}
+        {r.device && <p className="ml-auto truncate text-sm text-slate-600 dark:text-slate-300">{r.device}</p>}
+        <button
+          onClick={() => setMaximized((m) => !m)}
+          aria-label={maximized ? 'Restore chart' : 'Maximize chart'}
+          title={maximized ? 'Restore (Esc)' : 'Maximize'}
+          className={`self-center rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer ${r.device ? '' : 'ml-auto'}`}
+        >
+          {maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+        </button>
       </header>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
         <span>{r.axis}</span>
@@ -73,15 +111,23 @@ const Detail: React.FC<{ r: Resource; windowMs: number }> = ({ r, windowMs }) =>
         )}
       </div>
       <TraceChart
-        className="h-[clamp(200px,36vh,400px)]"
+        className={maximized ? 'h-[62vh]' : 'h-[clamp(200px,36vh,460px)]'}
         series={r.series}
         times={r.times}
         windowMs={windowMs}
+        end={end}
+        onPan={onPan}
+        onZoom={onZoom}
         labels={labels}
         max={r.max}
         format={r.format}
         ariaLabel={`${r.name} ${r.axis}, currently ${r.value}`}
       />
+      {inView.length > 0 && (
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          In view: low {r.format(Math.min(...inView))}, average {r.format(inView.reduce((a, b) => a + b, 0) / inView.length)}, peak {r.format(Math.max(...inView))}
+        </p>
+      )}
       <div className="mt-5 grid gap-x-8 gap-y-5 xl:grid-cols-[3fr_2fr]">
         <dl className="grid grid-cols-2 content-start gap-x-6 gap-y-4 sm:grid-cols-3">
           {r.stats.map(([label, value]) => (
@@ -118,14 +164,20 @@ const LiveTelemetryViewComponent: React.FC<LiveTelemetryViewProps> = ({
 }) => {
   const [showPicker, setShowPicker] = useState(false);
   const [selectedKey, setSelectedKey] = useState(() => localStorage.getItem('tb_resource') || 'cpu');
-  const [windowMs, setWindowMs] = useState(60_000);
+  const [liveView, setLiveView] = useState<View>({ span: 60_000, end: null });
+  const [replayView, setReplayView] = useState<{ id: string; view: View }>({ id: '', view: { span: 0, end: null } });
   const [frozen, setFrozen] = useState<{ pid: number; samples: TelemetrySample[]; history: History } | null>(null);
   const [marker, setMarker] = useState('');
 
   const system = selectedPid === 0;
   const live = useSystemDetails(isActive && system && !replaySession);
   const paused = !replaySession && frozen !== null && frozen.pid === selectedPid ? frozen : null;
-  const shown = paused?.samples ?? samples;
+  const replayStart = replaySession ? new Date(replaySession.session.start_time_iso).getTime() : 0;
+  const shown = useMemo(
+    // saved samples carry time since the recording began; put them back on the clock
+    () => (replaySession ? samples.map((s) => ({ ...s, wall_clock_ms: replayStart + s.timestamp_ms })) : paused?.samples ?? samples),
+    [replaySession, samples, replayStart, paused],
+  );
   const history = paused?.history ?? live.history;
 
   const resources = useMemo(
@@ -134,8 +186,27 @@ const LiveTelemetryViewComponent: React.FC<LiveTelemetryViewProps> = ({
   );
   const selected = resources.find((r) => r.key === selectedKey) ?? resources.find((r) => r.key.startsWith(`${selectedKey.split(':')[0]}`)) ?? resources[0];
 
-  const replaySpan = replaySession && samples.length > 1 ? sampleTime(samples[samples.length - 1]) - sampleTime(samples[0]) : 0;
-  const span = replaySession ? Math.max(replaySpan, 1000) : windowMs;
+  // time range covered by the data
+  const first = shown.length ? sampleTime(shown[0]) : 0;
+  const newest = shown.length ? sampleTime(shown[shown.length - 1]) : 0;
+  const total = Math.max(newest - first, 1000);
+  const replayId = replaySession?.session.session_id ?? '';
+  const view = replaySession ? (replayView.id === replayId ? replayView.view : { span: 0, end: null }) : liveView;
+  const setView = (next: View) => (replaySession ? setReplayView({ id: replayId, view: next }) : setLiveView(next));
+  const span = view.span === 0 ? total : view.span;
+  const end = view.end === null ? undefined : Math.min(Math.max(view.end, first + Math.min(span, total)), newest);
+
+  // scrolling to the newest edge resumes following
+  const moveTo = (target: number, length = view.span) => {
+    const width = length === 0 ? total : length;
+    setView({ span: length, end: target >= newest ? null : Math.max(target, first + Math.min(width, total)) });
+  };
+  const pan = (delta: number) => moveTo((end ?? newest) + delta);
+  const zoom = (factor: number, anchor: number) => {
+    const next = Math.min(Math.max(span * factor, 5000), Math.max(total, 10_000));
+    const right = anchor + ((end ?? newest) - anchor) * (next / span);
+    moveTo(right, Math.round(next));
+  };
 
   const select = (key: string) => {
     setSelectedKey(key);
@@ -169,7 +240,7 @@ const LiveTelemetryViewComponent: React.FC<LiveTelemetryViewProps> = ({
   };
 
   return (
-    <div className="mx-auto w-full max-w-[1600px] space-y-3">
+    <div className="w-full space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <button onClick={() => setShowPicker(true)} disabled={locked} className={`${QUIET} max-w-full`} title="Choose what to monitor">
           <AppIcon name={targetName} pid={selectedPid} size={18} />
@@ -242,23 +313,23 @@ const LiveTelemetryViewComponent: React.FC<LiveTelemetryViewProps> = ({
       <div className="grid gap-3 lg:grid-cols-[17rem_minmax(0,1fr)]">
         <div role="tablist" aria-label="Resources" className="flex min-w-0 gap-1 overflow-x-auto lg:max-h-[calc(100vh-11rem)] lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto">
           {resources.map((r) => (
-            <RailItem key={r.key} r={r} selected={r.key === selected.key} windowMs={span} onSelect={() => select(r.key)} />
+            <RailItem key={r.key} r={r} selected={r.key === selected.key} windowMs={span} end={end} onSelect={() => select(r.key)} />
           ))}
         </div>
 
         <div className="min-w-0 space-y-2">
-          {!replaySession && (
-            <div className="flex flex-wrap items-center justify-end gap-1 text-xs">
-              {WINDOWS.map((w) => (
-                <button
-                  key={w.ms}
-                  onClick={() => setWindowMs(w.ms)}
-                  aria-pressed={windowMs === w.ms}
-                  className={`rounded-lg px-2.5 py-1 cursor-pointer ${windowMs === w.ms ? 'bg-slate-200 font-semibold dark:bg-slate-800' : 'text-slate-500'}`}
-                >
-                  {w.label}
-                </button>
-              ))}
+          <div className="flex flex-wrap items-center justify-end gap-1 text-xs">
+            {WINDOWS.map((w) => (
+              <button
+                key={w.label}
+                onClick={() => setView({ span: w.ms, end: view.end })}
+                aria-pressed={view.span === w.ms}
+                className={`rounded-lg px-2.5 py-1 cursor-pointer ${view.span === w.ms ? 'bg-slate-200 font-semibold dark:bg-slate-800' : 'text-slate-500'}`}
+              >
+                {w.label}
+              </button>
+            ))}
+            {!replaySession && (
               <button
                 onClick={() => setFrozen(paused ? null : { pid: selectedPid, samples, history: live.history })}
                 className="ml-2 flex items-center gap-1.5 rounded-lg px-2.5 py-1 cursor-pointer hover:bg-slate-200 dark:hover:bg-slate-800"
@@ -266,12 +337,52 @@ const LiveTelemetryViewComponent: React.FC<LiveTelemetryViewProps> = ({
                 {paused ? <Play size={12} /> : <Pause size={12} />}
                 {paused ? 'Resume' : 'Pause'}
               </button>
-            </div>
-          )}
+            )}
+            {(['csv', 'json'] as const).map((format) => (
+              <button
+                key={format}
+                onClick={() => exportLive(format, targetName, shown)}
+                disabled={shown.length === 0}
+                title={`Export everything held for ${targetName} as ${format.toUpperCase()}`}
+                className="flex items-center gap-1 rounded-lg px-2 py-1 cursor-pointer hover:bg-slate-200 disabled:opacity-40 dark:hover:bg-slate-800"
+              >
+                <Download size={12} /> {format.toUpperCase()}
+              </button>
+            ))}
+          </div>
           {shown.length === 0 ? (
             <p className={`${PANEL} p-10 text-center text-sm text-slate-500`}>Waiting for the first samples from the TraceBench backend…</p>
           ) : (
-            <Detail r={selected} windowMs={span} />
+            <>
+              <Detail key={selected.key} r={selected} windowMs={span} end={end} onPan={pan} onZoom={zoom} />
+              <div className="flex items-center gap-2 text-xs text-slate-500">
+                <button onClick={() => pan(-span / 2)} aria-label="Scroll back" className="rounded-lg p-1 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer">
+                  <ChevronLeft size={15} />
+                </button>
+                <span className="w-16 shrink-0">{new Date(first).toLocaleTimeString([], { hour12: false })}</span>
+                <input
+                  type="range"
+                  aria-label="Scroll through history"
+                  min={first + Math.min(span, total)}
+                  max={newest}
+                  step={500}
+                  value={end ?? newest}
+                  disabled={span >= total}
+                  onChange={(e) => moveTo(Number(e.target.value))}
+                  className="min-w-0 flex-1 accent-blue-600 disabled:opacity-40"
+                />
+                <span className="w-16 shrink-0 text-right">{new Date(newest).toLocaleTimeString([], { hour12: false })}</span>
+                <button onClick={() => pan(span / 2)} aria-label="Scroll forward" className="rounded-lg p-1 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer">
+                  <ChevronRight size={15} />
+                </button>
+                {view.end !== null && (
+                  <button onClick={() => setView({ span: view.span, end: null })} className={QUIET}>
+                    {replaySession ? 'End' : 'Back to live'}
+                  </button>
+                )}
+              </div>
+              <p className="text-right text-[11px] text-slate-500">Drag the chart or use the slider to look back. Ctrl + scroll zooms.</p>
+            </>
           )}
           {system && live.details && live.details.serial_ports.length > 0 && (
             <p className="text-right text-xs text-slate-500">Serial ports: {live.details.serial_ports.join(', ')}</p>

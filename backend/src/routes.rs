@@ -44,6 +44,8 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         .route("/api/dumps/:filename/download", get(download_dump_handler))
         .route("/api/system/hardware", get(get_hardware_system_info_handler))
         .route("/api/system/details", get(get_system_details_handler))
+        .route("/api/system/history", get(get_device_history_handler))
+        .route("/api/sessions/import", post(import_session_handler).layer(axum::extract::DefaultBodyLimit::max(200 * 1024 * 1024)))
         .route("/ws", get(websocket_handler))
         .with_state(Arc::new(engine));
 
@@ -90,7 +92,12 @@ async fn health_check() -> Json<serde_json::Value> {
 async fn get_processes(
     State(engine): State<Arc<TelemetryEngine>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let procs = engine.list_processes();
+    let procs = tokio::task::spawn_blocking(move || {
+        engine.refresh_process_table();
+        engine.list_processes()
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(serde_json::json!({ "processes": procs })))
 }
 
@@ -529,6 +536,36 @@ async fn download_dump_handler(
     }
 
     Ok((headers, bytes))
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    since: i64,
+}
+
+async fn get_device_history_handler(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Query(q): Query<HistoryQuery>,
+) -> Json<Vec<crate::details::DevicePoint>> {
+    Json(engine.details.history_since(q.since))
+}
+
+#[derive(Deserialize)]
+struct ImportRequest {
+    benchmark_metadata: serde_json::Value,
+    telemetry_samples: Vec<crate::models::TelemetrySample>,
+}
+
+async fn import_session_handler(
+    State(engine): State<Arc<TelemetryEngine>>,
+    Json(req): Json<ImportRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || engine.import_session(req.benchmark_metadata, req.telemetry_samples))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map(|session| Json(serde_json::json!({ "session": session })))
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
 }
 
 async fn get_system_details_handler(

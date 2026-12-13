@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ProcessInfo, TelemetrySample, BenchmarkSession, ComparisonResult } from '../types';
-import { fetchSessions, compareSessions } from '../api';
+import { fetchSessions, compareSessions, fetchProcesses } from '../api';
 import { MetricCard } from './MetricCard';
 import { AppIcon } from './AppIcon';
+import { findInstance, identityOf, samplesAcrossRestarts } from './appIdentity';
 import {
   formatBytes,
   formatBytesRate,
@@ -33,7 +34,11 @@ import {
 } from 'lucide-react';
 
 interface ComparedApp {
+  /** Current process; changes when the application restarts. */
   pid: number;
+  pastPids?: number[];
+  path?: string;
+  detail?: string;
   name: string;
   color: string;
   fillColor: string;
@@ -68,8 +73,22 @@ const RunComparison: React.FC<{ result: ComparisonResult }> = ({ result: r }) =>
     ['Peak memory', formatBytes(r.peak_rss_a), formatBytes(r.peak_rss_b), `${signed(r.peak_rss_delta_pct)}%`],
     ['Recording length', seconds(r.session_a.duration_ms), seconds(r.session_b.duration_ms), `${signed(r.duration_delta_ms / 1000)} s`],
   ];
+  const a = r.session_a.hardware_snapshot ?? {};
+  const b = r.session_b.hardware_snapshot ?? {};
+  const exe = (path?: string) => path?.split(/[\\/]/).pop() ?? '';
+  const known = (h?: string) => !!h && /^[0-9a-f]{64}$/.test(h);
+  const identity =
+    known(a.target_sha256) && a.target_sha256 === b.target_sha256
+      ? `Same binary: ${exe(a.target_path)} (SHA-256 ${a.target_sha256.slice(0, 12)}).`
+      : a.target_path && b.target_path && exe(a.target_path).toLowerCase() === exe(b.target_path).toLowerCase()
+        ? `Different builds of ${exe(a.target_path)}: SHA-256 ${String(a.target_sha256).slice(0, 12)} against ${String(b.target_sha256).slice(0, 12)}.`
+        : a.target_path && b.target_path
+          ? `Different programs: ${exe(a.target_path)} against ${exe(b.target_path)}.`
+          : 'At least one run has no executable information (imported or whole-system), so TraceBench cannot say whether they match.';
+
   return (
     <div className="space-y-2">
+      <p className="text-[13px] font-semibold">{identity}</p>
       <table className="w-full text-left text-[13px]">
         <thead className="text-xs text-slate-500">
           <tr>
@@ -194,6 +213,46 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
     }
   }, [processes]);
 
+  const running = useMemo(() => new Set(processes.map((p) => p.pid)), [processes]);
+  const latest = useRef({ comparedApps, samplesByPid });
+  latest.current = { comparedApps, samplesByPid };
+
+  // Process ids go stale when an app restarts. An app counts as gone only when its samples have stopped
+  // and a freshly read process list no longer has its id; then the same program is followed.
+  useEffect(() => {
+    let cancelled = false;
+    const follow = async () => {
+      const silent = latest.current.comparedApps.filter((app) => {
+        const last = latest.current.samplesByPid[app.pid]?.at(-1)?.wall_clock_ms ?? 0;
+        return Date.now() - last > 4000;
+      });
+      if (silent.length === 0) return;
+      const list = await fetchProcesses();
+      if (cancelled) return;
+      const alive = new Set(list.map((p) => p.pid));
+      const apps = latest.current.comparedApps;
+      const used = new Set(apps.map((a) => a.pid));
+      let changed = false;
+      const next = apps.map((app) => {
+        if (alive.has(app.pid)) return app;
+        const found = findInstance(app, list, used);
+        if (!found) return app;
+        used.add(found.pid);
+        changed = true;
+        return { ...app, ...identityOf(found), pid: found.pid, pastPids: [...(app.pastPids ?? []), app.pid].slice(-5) };
+      });
+      if (changed) {
+        setComparedApps(next);
+        syncMonitoredTargets(next);
+      }
+    };
+    const timer = setInterval(() => follow().catch(() => {}), 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
   // Synchronize backend monitoring when compared apps change
   const syncMonitoredTargets = (apps: ComparedApp[]) => {
     const pids = apps.map((a) => a.pid);
@@ -202,12 +261,24 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
     onTargetsChange(pids);
   };
 
+  // remember what each entry is, so it can be found again after a restart
+  useEffect(() => {
+    const unknown = comparedApps.some((a) => a.path === undefined && processes.some((p) => p.pid === a.pid));
+    if (!unknown) return;
+    const next = comparedApps.map((a) => {
+      const p = processes.find((x) => x.pid === a.pid);
+      return a.path === undefined && p ? { ...a, ...identityOf(p) } : a;
+    });
+    setComparedApps(next);
+    syncMonitoredTargets(next);
+  }, [processes, comparedApps]);
+
   const handleAddApp = (proc: ProcessInfo) => {
     if (comparedApps.some((a) => a.pid === proc.pid)) return;
     const nextIdx = comparedApps.length;
     const newApp: ComparedApp = {
       pid: proc.pid,
-      name: proc.name,
+      ...identityOf(proc),
       color: PALETTE[nextIdx % PALETTE.length].color,
       fillColor: PALETTE[nextIdx % PALETTE.length].fill,
     };
@@ -237,7 +308,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
   // Compute stats for each compared app (Maintains STABLE order of comparedApps)
   const appStats = useMemo(() => {
     return comparedApps.map((app) => {
-      const samples = samplesByPid[app.pid] || [];
+      const samples = samplesAcrossRestarts(app, samplesByPid);
       if (samples.length === 0) {
         return {
           ...app,
@@ -276,7 +347,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
   const maxRefSamplesLen = useMemo(() => {
     let max = 0;
     for (const app of comparedApps) {
-      const len = (samplesByPid[app.pid] || []).length;
+      const len = (samplesAcrossRestarts(app, samplesByPid)).length;
       if (len > max) max = len;
     }
     return max;
@@ -289,7 +360,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
     // Determine the reference sample stream (the one with the most samples)
     let refSamples: TelemetrySample[] = [];
     for (const app of comparedApps) {
-      const s = samplesByPid[app.pid] || [];
+      const s = samplesAcrossRestarts(app, samplesByPid);
       if (s.length > refSamples.length) {
         refSamples = s;
       }
@@ -331,7 +402,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
     > = {};
 
     for (const app of comparedApps) {
-      const allAppSamples = samplesByPid[app.pid] || [];
+      const allAppSamples = samplesAcrossRestarts(app, samplesByPid);
       let appSamples: TelemetrySample[] = [];
       if (isLiveTail || allAppSamples.length <= windowPoints) {
         appSamples = allAppSamples.slice(-windowPoints);
@@ -578,7 +649,10 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
                         {app.name}
                       </div>
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2 mt-0.5">
-                        <span>PID {app.pid}</span>
+                        <span title={app.path}>PID {app.pid}</span>
+                        {app.detail && <span className="max-w-40 truncate">{app.detail}</span>}
+                        {!!app.pastPids?.length && <span title={`Earlier process ids: ${app.pastPids.join(', ')}`}>restarted {app.pastPids.length}×</span>}
+                        {!running.has(app.pid) && <span className="text-amber-500">not running</span>}
                         <span className="font-semibold text-slate-700 dark:text-slate-300">
                           {formatCpu(app.currentCpu)} CPU
                         </span>
@@ -773,7 +847,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
                           <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                             <span>{app.name}</span>
                             <span className="text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded font-mono">
-                              PID {app.pid}
+                              PID {app.pid}{!running.has(app.pid) && " · not running"}
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-400 font-mono mt-0.5">
@@ -934,7 +1008,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
               >
                 {sessions.map((s) => (
                   <option key={s.session_id} value={s.session_id}>
-                    {s.app_name} [{s.variant_tag}] — {s.session_name}
+                    {s.app_name} [{s.variant_tag}] — {s.session_name} ({new Date(s.start_time_iso).toLocaleString()})
                   </option>
                 ))}
               </select>
@@ -950,7 +1024,7 @@ const ComparativeStudioViewComponent: React.FC<ComparativeStudioViewProps> = ({
               >
                 {sessions.map((s) => (
                   <option key={s.session_id} value={s.session_id}>
-                    {s.app_name} [{s.variant_tag}] — {s.session_name}
+                    {s.app_name} [{s.variant_tag}] — {s.session_name} ({new Date(s.start_time_iso).toLocaleString()})
                   </option>
                 ))}
               </select>

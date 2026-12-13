@@ -232,6 +232,7 @@ const ProcessExplorerViewComponent: React.FC<ProcessExplorerViewProps> = ({
                             </div>
                             <div className="text-[10px] font-mono text-slate-400 font-normal">
                               PID {proc.pid}
+                              {proc.detail ? ` · ${proc.detail}` : ''}
                             </div>
                           </div>
                         </div>

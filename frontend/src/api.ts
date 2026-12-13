@@ -5,6 +5,7 @@ import {
   DumpFileInfo,
   HardwareSystemInfo,
   SystemDetails,
+  DevicePoint,
   CrashWatch,
   MemorySnapshot,
   ProcessDumpResult,
@@ -322,4 +323,20 @@ export async function fetchMemorySnapshot(pid: number): Promise<MemorySnapshot> 
   const res = await fetch(`${API_BASE}/api/process/${pid}/memory`);
   if (!res.ok) throw new Error((await res.text()) || 'Memory snapshot failed');
   return await res.json();
+}
+
+export async function fetchDeviceHistory(since: number): Promise<DevicePoint[]> {
+  const res = await fetch(`${API_BASE}/api/system/history?since=${since}`);
+  if (!res.ok) throw new Error('Failed to fetch device history');
+  return await res.json();
+}
+
+export async function importSession(file: File): Promise<BenchmarkSession> {
+  const res = await fetch(`${API_BASE}/api/sessions/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: file,
+  });
+  if (!res.ok) throw new Error((await res.text()) || 'Import failed');
+  return (await res.json()).session;
 }

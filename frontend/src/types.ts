@@ -3,6 +3,8 @@ export interface ProcessInfo {
   name: string;
   executable_path: string;
   cmdline: string[];
+  /** Tells instances of one executable apart, e.g. the script a host is running. */
+  detail?: string;
   cpu_usage: number;
   memory_rss: number; // in bytes
   memory_vsz: number; // in bytes
@@ -326,4 +328,11 @@ export interface MemorySnapshot {
   handles: number;
   gdi_objects: number;
   user_objects: number;
+}
+
+export interface DevicePoint {
+  t: number;
+  disks: [id: string, activePct: number][];
+  nets: [name: string, sent: number, received: number][];
+  gpus: [id: string, utilPct: number][];
 }

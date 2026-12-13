@@ -622,6 +622,28 @@ fn sysinfo_tree_stats(sys: &System, root: u32) -> TreeStats {
     s
 }
 
+fn process_list_refresh() -> ProcessRefreshKind {
+    ProcessRefreshKind::new()
+        .with_cpu()
+        .with_memory()
+        .with_exe(sysinfo::UpdateKind::OnlyIfNotSet)
+        .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
+}
+
+/// The part of a command line that names what a process is doing: a browser's process type, or the
+/// script, assembly or document a host was started with. Switch values are left out (they change per run).
+pub fn instance_detail(cmdline: &[String]) -> String {
+    if let Some(kind) = cmdline.iter().find_map(|a| a.strip_prefix("--type=")) {
+        return kind.to_string();
+    }
+    cmdline
+        .iter()
+        .skip(1)
+        .find(|a| !a.starts_with('-') && !a.starts_with('/') && a.contains('.'))
+        .map(|a| a.trim_matches('"').rsplit(['\\', '/']).next().unwrap_or_default().chars().take(60).collect())
+        .unwrap_or_default()
+}
+
 pub fn classify_interface(name: &str) -> &'static str {
     let lower = name.to_lowercase();
     if lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("wlan") || lower.contains("wireless") || lower.contains("802.11") {
@@ -819,6 +841,7 @@ impl TelemetryEngine {
         crate::details::start_sampler(
             details,
             gpu_metrics.clone(),
+            engine.per_iface_metrics.clone(),
             Arc::new(move || {
                 engine_active.sample_broadcaster.receiver_count() > 0 || engine_active.active_session.read().is_some()
             }),
@@ -1551,6 +1574,17 @@ impl TelemetryEngine {
         result
     }
 
+    /// Re-reads the process table if the cached one is older than two seconds.
+    pub fn refresh_process_table(&self) {
+        static LAST: OnceLock<RwLock<Instant>> = OnceLock::new();
+        let last = LAST.get_or_init(|| RwLock::new(Instant::now() - Duration::from_secs(60)));
+        if last.read().elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        *last.write() = Instant::now();
+        self.sys.write().refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, process_list_refresh());
+    }
+
     pub fn list_processes(&self) -> Vec<ProcessSummary> {
         let sys = self.sys.read();
         let fg_pid = self.get_foreground_pid();
@@ -1583,7 +1617,7 @@ impl TelemetryEngine {
                 let p_u32 = pid.as_u32();
                 let is_fg = fg_pid.map(|fg| fg == p_u32).unwrap_or(false);
 
-                let (friendly, exe_path, _cmdline) = cache
+                let (friendly, exe_path, cmdline) = cache
                     .entry(p_u32)
                     .or_insert_with(|| {
                         let cmd: Vec<String> = proc
@@ -1620,6 +1654,7 @@ impl TelemetryEngine {
                     name: friendly,
                     executable_path: exe_path,
                     cmdline: Vec::new(),
+                    detail: instance_detail(&cmdline),
                     cpu_usage: normalized_cpu,
                     memory_rss: mem_rss,
                     memory_vsz: mem_commit,
@@ -1960,7 +1995,10 @@ impl TelemetryEngine {
                         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
                         tree_sampler.push(snapshot_processes());
                         for &t in target_pids.iter().filter(|&&t| t > 0) {
-                            if let Some(stats) = tree_sampler.stats(t, cores) {
+                            // a process that does not exist has no figures; zeros would read as "idle"
+                            if !tree_sampler.is_running(t) {
+                                trees.remove(&t);
+                            } else if let Some(stats) = tree_sampler.stats(t, cores) {
                                 trees.insert(t, stats);
                             }
                         }
@@ -2099,12 +2137,9 @@ impl TelemetryEngine {
                 if target_pid == 0 && !os_cpu_ready {
                     continue;
                 }
-                // Wait briefly for a first CPU reading; processes that deny access are reported after that anyway
-                if cfg!(windows)
-                    && target_pid > 0
-                    && !trees.contains_key(&target_pid)
-                    && first_seen.entry(target_pid).or_insert_with(Instant::now).elapsed() < Duration::from_millis(1500)
-                {
+                // Nothing is emitted before the first reading, or once the process has exited
+                if cfg!(windows) && target_pid > 0 && !trees.contains_key(&target_pid) {
+                    first_seen.entry(target_pid).or_insert_with(Instant::now);
                     continue;
                 }
                 let recorded = recording.as_ref().filter(|r| r.0 == target_pid);
@@ -2262,17 +2297,65 @@ impl TelemetryEngine {
                     if tick % 2 == 1 {
                         sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
                     }
-                    sys.refresh_processes_specifics(
-                        sysinfo::ProcessesToUpdate::All,
-                        ProcessRefreshKind::new()
-                            .with_cpu()
-                            .with_memory(),
-                    );
+                    sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, process_list_refresh());
                 }
                 let procs = self.list_processes();
                 let _ = self.process_broadcaster.send(procs);
             }
         }
+    }
+
+    /// Stores a previously exported run as a new completed session.
+    pub fn import_session(&self, metadata: serde_json::Value, mut samples: Vec<TelemetrySample>) -> Result<BenchmarkSession, String> {
+        if samples.is_empty() {
+            return Err("The file contains no telemetry samples.".to_string());
+        }
+        samples.sort_by_key(|s| s.timestamp_ms);
+        let text = |key: &str, fallback: &str| {
+            metadata[key].as_str().filter(|v| !v.is_empty()).unwrap_or(fallback).chars().take(300).collect::<String>()
+        };
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let app_name = text("app_name", "Imported target");
+        let app_id = format!("app_{}", app_name.to_lowercase().replace(' ', "_"));
+        let duration_ms = metadata["duration_ms"].as_i64().unwrap_or(0).max(samples[samples.len() - 1].timestamp_ms);
+        let start = text("start_time_iso", &Utc::now().to_rfc3339());
+        for s in &mut samples {
+            s.session_id = session_id.clone();
+        }
+        let session = BenchmarkSession {
+            session_id: session_id.clone(),
+            app_id: app_id.clone(),
+            app_name: app_name.clone(),
+            session_name: text("session_name", "Imported run"),
+            variant_tag: text("variant_tag", "Imported"),
+            version_string: text("version_string", "1.0.0"),
+            description: text("description", ""),
+            test_purpose: text("test_purpose", "Imported from file"),
+            test_conditions: text("test_conditions", ""),
+            start_time_iso: start,
+            end_time_iso: None,
+            duration_ms,
+            sampling_interval_ms: metadata["sampling_interval_ms"].as_u64().unwrap_or(100) as u32,
+            hardware_snapshot: metadata["hardware_snapshot"].clone(),
+            user_metadata: metadata["user_metadata"].clone(),
+            status: "COMPLETED".to_string(),
+            sample_count: Some(samples.len() as i64),
+            avg_cpu_pct: None,
+            peak_cpu_pct: None,
+            peak_rss_bytes: None,
+            total_disk_read_bytes: None,
+            total_disk_write_bytes: None,
+        };
+        let db_error = |e: rusqlite::Error| format!("Could not store the import: {e}");
+        self.db.insert_application(&app_id, &app_name, "", "", "").map_err(db_error)?;
+        self.db.create_session(&session).map_err(db_error)?;
+        if let Err(e) = self.db.batch_insert_samples(&samples) {
+            let _ = self.db.delete_session(&session_id);
+            return Err(db_error(e));
+        }
+        let end = Utc::now().to_rfc3339();
+        self.db.finish_session(&session_id, &end, duration_ms).map_err(db_error)?;
+        self.db.get_session(&session_id).map_err(db_error)?.ok_or_else(|| "Imported session not found".to_string())
     }
 
     pub fn start_session(
@@ -2654,6 +2737,15 @@ mod tests {
         got.sort();
         assert_eq!(got, vec![0, 10, 20, 30]);
         assert_eq!(union_targets(&HashSet::new(), &HashMap::new(), None), vec![0]);
+    }
+
+    #[test]
+    fn instance_detail_names_the_workload_and_ignores_per_run_values() {
+        let cmd = |v: &[&str]| instance_detail(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(cmd(&["dotnet.exe", "exec", "--depsfile", "D:\\a\\x.deps.json", "D:\\a\\testhost.dll"]), "x.deps.json");
+        assert_eq!(cmd(&["python.exe", "D:\\jobs\\train.py", "--port", "5123"]), "train.py");
+        assert_eq!(cmd(&["msedge.exe", "--type=renderer", "--renderer-client-id=44"]), "renderer");
+        assert_eq!(cmd(&["notepad.exe"]), "");
     }
 
     #[test]

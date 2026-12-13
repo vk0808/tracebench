@@ -6,6 +6,9 @@ pub struct ProcessSummary {
     pub name: String,
     pub executable_path: String,
     pub cmdline: Vec<String>,
+    /// What tells this instance apart from others of the same executable (see `instance_detail`).
+    #[serde(default)]
+    pub detail: String,
     pub cpu_usage: f32,
     pub memory_rss: u64,
     pub memory_vsz: u64,

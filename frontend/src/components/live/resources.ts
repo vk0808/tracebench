@@ -261,6 +261,7 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
         ],
       });
     });
+    out.push(threadsResource(samples, system));
     return out;
   }
 
@@ -284,7 +285,7 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
     note: system ? undefined : 'Process I/O counts every read and write the process issues, so it can differ from Task Manager’s disk column.',
   });
 
-  if (system) {
+  if (system && !d) {
     out.push({
       key: 'network',
       name: 'Network',
@@ -315,21 +316,27 @@ export function buildResources({ samples, pid, details, history }: Input): Resou
       stats: [['Utilization', percent(last?.gpu_util_pct ?? 0)], ['GPU memory', formatBytes(last?.gpu_mem_bytes)]],
       specs: [],
     });
-  } else {
-    out.push({
+  }
+  out.push(threadsResource(samples, system));
+  return out;
+}
+
+function threadsResource(samples: TelemetrySample[], system: boolean): Resource {
+  const last = samples[samples.length - 1];
+  return {
       key: 'threads',
       name: 'Threads',
       detail: `${formatCount(last?.handle_count)} handles`,
       value: formatCount(last?.thread_count),
       color: TRACE.threads,
-      times,
-      series: [{ label: 'Threads', color: TRACE.threads, values: pick((s) => s.thread_count), fill: true }],
+      times: samples.map(sampleTime),
+      series: [{ label: 'Threads', color: TRACE.threads, values: samples.map((s) => s.thread_count), fill: true }],
       format: (v) => Math.round(v).toLocaleString('en-US'),
       axis: 'threads',
       stats: [['Threads', String(last?.thread_count ?? 0)], ['Handles', (last?.handle_count ?? 0).toLocaleString('en-US')]],
       specs: [],
-      note: 'Windows does not attribute network or GPU use to a process through the counters TraceBench reads, so they are shown for the entire system only.',
-    });
-  }
-  return out;
+      note: system
+        ? undefined
+        : 'Windows does not attribute network or GPU use to a process through the counters TraceBench reads, so they are shown for the entire system only.',
+  };
 }

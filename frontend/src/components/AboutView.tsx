@@ -33,7 +33,7 @@ export const AboutView: React.FC = () => {
   }, []);
 
   return (
-    <div className="mx-auto grid w-full max-w-5xl gap-3 lg:grid-cols-2">
+    <div className="grid w-full gap-3 lg:grid-cols-2">
       <section className={`${PANEL} lg:col-span-2`}>
         <h2 className="readout text-3xl font-semibold">TraceBench 1.0</h2>
         <p className="mt-2 max-w-prose text-sm text-slate-600 dark:text-slate-300">

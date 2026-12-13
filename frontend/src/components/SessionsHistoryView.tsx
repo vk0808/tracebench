@@ -1,11 +1,12 @@
 import React, { useState, useMemo } from 'react';
 import { BenchmarkSession, TelemetrySample } from '../types';
-import { fetchSessionSamples, updateSessionMetadata, deleteSession } from '../api';
+import { fetchSessionSamples, updateSessionMetadata, deleteSession, importSession } from '../api';
 import { BenchmarkPdfReportModal } from './BenchmarkPdfReportModal';
 import { AppIcon } from './AppIcon';
 import { formatBytes, formatCpu, formatDuration, formatCount } from '../utils/formatters';
 import {
   FileText,
+  Upload,
   Play,
   Download,
   Trash2,
@@ -282,6 +283,27 @@ export const SessionsHistoryView: React.FC<SessionsHistoryViewProps> = ({
               </p>
             </div>
           </div>
+
+          <label className="ml-auto flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-[13px] font-semibold hover:bg-slate-100 focus-within:outline-2 focus-within:outline-blue-500 dark:border-slate-700 dark:hover:bg-slate-800">
+            <Upload size={13} />
+            Import run
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="sr-only"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                try {
+                  await importSession(file);
+                  onRefreshSessions();
+                } catch (err) {
+                  alert(`Could not import ${file.name}: ${err instanceof Error ? err.message : err}`);
+                }
+              }}
+            />
+          </label>
 
           {/* Search Box */}
           <div className="relative w-full md:w-72">

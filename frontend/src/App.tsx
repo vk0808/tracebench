@@ -82,7 +82,7 @@ export const App: React.FC = () => {
   const [sessions, setSessions] = useState<BenchmarkSession[]>([]);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
 
-  // Multi-PID sample cache (up to 3600 samples per PID)
+  // Multi-PID sample cache (up to 7200 samples per PID, an hour of live view)
   const [samplesByPid, setSamplesByPid] = useState<Record<number, TelemetrySample[]>>({});
 
   // Target Selection State (Default PID 0 = Entire System, persisted in localStorage)
@@ -123,8 +123,8 @@ export const App: React.FC = () => {
 
   // App alone declares this tab's targets; views must not overwrite each other's
   useEffect(() => {
-    const targets = new Set([selectedPid]);
-    if (activeTab === 'compare') comparedPids.forEach((p) => targets.add(p));
+    // The system and compared apps stay sampled on every tab, so their charts have no holes
+    const targets = new Set([0, selectedPid, ...comparedPids]);
     if (activeTab === 'process_details' && detailsPid !== null) targets.add(detailsPid);
     watchTargets([...targets]);
   }, [activeTab, selectedPid, detailsPid, comparedPids]);
@@ -213,7 +213,7 @@ export const App: React.FC = () => {
         for (const s of batch) {
           const list = next[s.pid] || [];
           const updated = [...list, s];
-          next[s.pid] = updated.length > 3600 ? updated.slice(updated.length - 3600) : updated;
+          next[s.pid] = updated.length > 7200 ? updated.slice(updated.length - 7200) : updated;
         }
         return next;
       });
@@ -264,7 +264,7 @@ export const App: React.FC = () => {
               existing.forEach((s) => map.set(at(s), s));
               history[selectedPid].forEach((s) => map.set(at(s), s));
               const merged = Array.from(map.values()).sort((a, b) => at(a) - at(b));
-              const trimmed = merged.length > 3600 ? merged.slice(merged.length - 3600) : merged;
+              const trimmed = merged.length > 7200 ? merged.slice(merged.length - 7200) : merged;
               return { ...prev, [selectedPid]: trimmed };
             });
           }

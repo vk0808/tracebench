@@ -118,6 +118,10 @@ impl TreeSampler {
         self.history.clear();
     }
 
+    pub fn is_running(&self, root: u32) -> bool {
+        self.history.back().is_some_and(|(_, s)| s.contains_key(&root))
+    }
+
     /// `None` until there is an earlier snapshot of the root, so that "not yet measured" is never 0%.
     pub fn stats(&self, root: u32, cores: f64) -> Option<TreeStats> {
         let first = self.history.iter().position(|(_, s)| s.contains_key(&root))?;

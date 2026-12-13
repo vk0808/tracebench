@@ -75,7 +75,7 @@ export const TargetPicker: React.FC<TargetPickerProps> = ({ processes, selectedP
             row(
               p.pid,
               p.name,
-              `PID ${p.pid} · ${p.executable_path || 'path unavailable'}`,
+              `PID ${p.pid} · ${p.detail ? `${p.detail} · ` : ''}${p.executable_path || 'path unavailable'}`,
               <span className="shrink-0 text-right text-[11px] text-slate-500">
                 <span className="block">{p.cpu_usage.toFixed(1)}% CPU</span>
                 <span className="block">{formatBytes(p.memory_rss)}</span>

@@ -1,7 +1,7 @@
 use crate::telemetry::{classify_interface, is_filter_interface, TelemetryEngine};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -222,7 +222,22 @@ struct WlanInfo {
     connected: bool,
 }
 
+/// One second of per-device activity, kept so charts have no holes while the page shows something else.
+#[derive(Serialize, Clone, Default)]
+pub struct DevicePoint {
+    pub t: i64,
+    /// (disk id, active time %)
+    pub disks: Vec<(String, f32)>,
+    /// (adapter name, sent bytes/s, received bytes/s)
+    pub nets: Vec<(String, u64, u64)>,
+    /// (adapter id, utilization %)
+    pub gpus: Vec<(String, f32)>,
+}
+
+const HISTORY_SECONDS: usize = 3600;
+
 pub struct DetailsStore {
+    history: RwLock<VecDeque<DevicePoint>>,
     dynamic: RwLock<DynamicDetails>,
     wlan: RwLock<Vec<WlanInfo>>,
     static_info: RwLock<Option<StaticDetails>>,
@@ -234,12 +249,25 @@ pub struct DetailsStore {
 impl DetailsStore {
     pub fn new() -> Self {
         DetailsStore {
+            history: RwLock::new(VecDeque::new()),
             dynamic: RwLock::new(DynamicDetails::default()),
             wlan: RwLock::new(Vec::new()),
             static_info: RwLock::new(None),
             static_loading: AtomicBool::new(false),
             static_last_fail: RwLock::new(None),
             nic_desc: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn history_since(&self, t: i64) -> Vec<DevicePoint> {
+        self.history.read().iter().filter(|p| p.t > t).cloned().collect()
+    }
+
+    fn record(&self, point: DevicePoint) {
+        let mut history = self.history.write();
+        history.push_back(point);
+        while history.len() > HISTORY_SECONDS {
+            history.pop_front();
         }
     }
 
@@ -619,6 +647,7 @@ fn query_wlan() -> Vec<WlanInfo> {
 pub fn start_sampler(
     store: Arc<DetailsStore>,
     gpu_metrics: Arc<RwLock<(f32, u64)>>,
+    per_iface: Arc<RwLock<(Instant, HashMap<String, (u64, u64)>, HashMap<String, (u64, u64)>)>>,
     is_active: Arc<dyn Fn() -> bool + Send + Sync>,
 ) {
     #[cfg(windows)]
@@ -733,6 +762,18 @@ pub fn start_sampler(
                         *gpu_metrics.write() = (primary.util, primary.dedicated + primary.shared);
                     }
 
+                    store.record(DevicePoint {
+                        t: chrono::Utc::now().timestamp_millis(),
+                        disks: d.disks.iter().map(|x| (x.id.clone(), x.active_pct)).collect(),
+                        nets: per_iface
+                            .read()
+                            .2
+                            .iter()
+                            .filter(|(name, _)| !is_filter_interface(name))
+                            .map(|(name, &(rx, tx))| (name.clone(), tx, rx))
+                            .collect(),
+                        gpus: d.gpus.iter().map(|g| (g.luid.clone(), g.util)).collect(),
+                    });
                     *store.wlan.write() = query_wlan();
                     *store.dynamic.write() = d;
                 }
@@ -741,7 +782,7 @@ pub fn start_sampler(
     }
     #[cfg(not(windows))]
     {
-        let _ = (store, gpu_metrics, is_active);
+        let _ = (store, gpu_metrics, per_iface, is_active);
     }
 }
 
