@@ -3,6 +3,7 @@ import { DetailedProcessStack, ProcessDumpResult } from '../types';
 import { fetchProcessStack, captureProcessDump, startDiagnosticFlight, stopDiagnosticFlight } from '../api';
 import { AppIcon } from './AppIcon';
 import { DumpInspectorModal } from './DumpInspectorModal';
+import { ProcessDiagnostics } from './ProcessDiagnostics';
 import {
   ArrowLeft,
   Play,
@@ -295,6 +296,8 @@ export const ProcessDetailsView: React.FC<ProcessDetailsViewProps> = ({
           </button>
         </div>
       </div>
+
+      <ProcessDiagnostics pid={stack.pid} />
 
       {/* Primary 4-Card Overview */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

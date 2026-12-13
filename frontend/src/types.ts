@@ -286,3 +286,44 @@ export interface SystemDetails {
   networks: NetworkDetails[];
   gpus: GpuDetails[];
 }
+
+export interface StackFrame {
+  address: string;
+  module: string;
+  module_offset: string;
+  symbol: string;
+}
+
+export interface CrashReport {
+  time_iso: string;
+  exception_code: string;
+  exception_name: string;
+  detail: string;
+  thread_id: number;
+  location: StackFrame;
+  stack: StackFrame[];
+  dump_file: string;
+  dump_path: string;
+}
+
+export interface CrashWatch {
+  state: 'watching' | 'crashed' | 'exited' | 'stopped' | 'failed';
+  message: string;
+  exit_code: number | null;
+  report: CrashReport | null;
+}
+
+export interface MemorySnapshot {
+  time_iso: string;
+  pid: number;
+  private_bytes: number;
+  working_set_bytes: number;
+  private_committed_bytes: number;
+  image_committed_bytes: number;
+  mapped_committed_bytes: number;
+  private_regions: number;
+  threads: number;
+  handles: number;
+  gdi_objects: number;
+  user_objects: number;
+}

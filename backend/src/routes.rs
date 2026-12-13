@@ -35,6 +35,8 @@ pub fn create_router(engine: TelemetryEngine) -> Router {
         .route("/api/sessions/:id/annotations", post(add_annotation).get(get_annotations))
         .route("/api/compare", get(compare_endpoint))
         .route("/api/process/:pid/dump", post(capture_process_dump_handler))
+        .route("/api/process/:pid/crash-watch", post(start_crash_watch_handler).get(crash_watch_status_handler).delete(stop_crash_watch_handler))
+        .route("/api/process/:pid/memory", get(memory_snapshot_handler))
         .route("/api/process/:pid/flight/start", post(start_diagnostic_flight_handler))
         .route("/api/process/:pid/flight/stop", post(stop_diagnostic_flight_handler))
         .route("/api/process/:pid/flight/status", get(get_diagnostic_flight_status_handler))
@@ -397,10 +399,34 @@ async fn capture_process_dump_handler(
     Path(pid): Path<u32>,
     Query(query): Query<DumpQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    match engine.capture_process_dump(pid, query.full) {
+    // A full dump can take seconds; keep it off the sampler's worker threads
+    let result = tokio::task::spawn_blocking(move || engine.capture_process_dump(pid, query.full))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match result {
         Ok(result) => Ok(Json(serde_json::to_value(result).unwrap())),
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
     }
+}
+
+async fn start_crash_watch_handler(Path(pid): Path<u32>) -> Result<Json<crate::diagnostics::CrashWatch>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || crate::diagnostics::start_crash_watch(pid))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
+async fn crash_watch_status_handler(Path(pid): Path<u32>) -> Json<Option<crate::diagnostics::CrashWatch>> {
+    Json(crate::diagnostics::crash_watch_status(pid))
+}
+
+async fn stop_crash_watch_handler(Path(pid): Path<u32>) -> Json<Option<crate::diagnostics::CrashWatch>> {
+    Json(crate::diagnostics::stop_crash_watch(pid))
+}
+
+async fn memory_snapshot_handler(Path(pid): Path<u32>) -> Result<Json<crate::diagnostics::MemorySnapshot>, (StatusCode, String)> {
+    crate::diagnostics::memory_snapshot(pid).map(Json).map_err(|e| (StatusCode::BAD_REQUEST, e))
 }
 
 async fn start_diagnostic_flight_handler(

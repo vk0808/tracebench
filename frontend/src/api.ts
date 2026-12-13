@@ -5,6 +5,8 @@ import {
   DumpFileInfo,
   HardwareSystemInfo,
   SystemDetails,
+  CrashWatch,
+  MemorySnapshot,
   ProcessDumpResult,
   ProcessInfo,
   TelemetrySample,
@@ -303,5 +305,21 @@ export async function fetchHardwareInfo(): Promise<HardwareSystemInfo> {
 export async function fetchSystemDetails(): Promise<SystemDetails> {
   const res = await fetch(`${API_BASE}/api/system/details`);
   if (!res.ok) throw new Error('Failed to fetch system details');
+  return await res.json();
+}
+
+async function crashWatchRequest(pid: number, method: string): Promise<CrashWatch | null> {
+  const res = await fetch(`${API_BASE}/api/process/${pid}/crash-watch`, { method });
+  if (!res.ok) throw new Error((await res.text()) || 'Crash capture request failed');
+  return await res.json();
+}
+
+export const fetchCrashWatch = (pid: number) => crashWatchRequest(pid, 'GET');
+export const startCrashWatch = (pid: number) => crashWatchRequest(pid, 'POST');
+export const stopCrashWatch = (pid: number) => crashWatchRequest(pid, 'DELETE');
+
+export async function fetchMemorySnapshot(pid: number): Promise<MemorySnapshot> {
+  const res = await fetch(`${API_BASE}/api/process/${pid}/memory`);
+  if (!res.ok) throw new Error((await res.text()) || 'Memory snapshot failed');
   return await res.json();
 }

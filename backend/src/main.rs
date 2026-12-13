@@ -1,7 +1,9 @@
 mod comparison;
 mod db;
 mod details;
+mod diagnostics;
 mod models;
+mod proctree;
 mod routes;
 mod telemetry;
 

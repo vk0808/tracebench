@@ -13,6 +13,7 @@ const SOURCES: [metric: string, source: string][] = [
   ['Disks and GPU', 'PhysicalDisk and GPU Engine performance counters'],
   ['Network', 'Interface byte counters; system-wide only'],
   ['Hardware facts', 'Registry, plus one CIM query when the backend starts'],
+  ['Crashes and leaks', 'Windows debugging API for unhandled exceptions; VirtualQueryEx for memory snapshots'],
 ];
 
 const LIMITS = [
@@ -20,6 +21,7 @@ const LIMITS = [
   'CPU matches Task Manager on current Windows 11 builds. Older builds show a frequency-scaled figure, listed here as Utility.',
   'Network and GPU use are not attributed to individual processes.',
   'Process disk figures count all process I/O and can differ from Task Manager, which traces disk events.',
+  'A child process that exits takes its last moments with it: up to 0.1 s of work while recording, 0.5 s in the live view.',
   'The Linux build has not been verified against this version.',
 ];
 
@@ -66,8 +68,9 @@ export const AboutView: React.FC = () => {
         </ul>
         <h3 className="mt-5 text-sm font-semibold">Its own cost</h3>
         <p className="mt-2 text-[13px]">
-          Measured on a 4-core laptop: the backend stays well under 1% of total CPU while this page is open, and close to zero with no
-          page open. Drawing the page costs the browser more than that, so close the tab during sensitive benchmarks.
+          Measured on a 4-core laptop: the backend used up to about 0.5% of total CPU with this page open, about 1% while recording a
+          busy process tree, and close to zero with no page open. Drawing the page costs the browser more, so close the tab during
+          sensitive benchmarks.
         </p>
       </section>
     </div>

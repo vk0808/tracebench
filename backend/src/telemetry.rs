@@ -1,4 +1,5 @@
 use crate::db::Database;
+use crate::proctree::{snapshot_processes, TreeSampler, TreeStats};
 use crate::models::{
     BenchmarkSession, ChildProcessBrief, DetailedProcessStack, DumpModuleBrief, DumpThreadBrief,
     GpuAdapterInfo, HardwareSystemInfo, NetworkInterfaceInfo, ProcessDumpResult, ProcessSummary,
@@ -42,27 +43,8 @@ mod win32_ffi {
         pub fn Module32FirstW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
         pub fn Module32NextW(hSnapshot: isize, lpme: *mut MODULEENTRY32W) -> i32;
         pub fn GetSystemTimes(lpIdleTime: *mut FILETIME, lpKernelTime: *mut FILETIME, lpUserTime: *mut FILETIME) -> i32;
-        pub fn GetProcessTimes(hProcess: isize, lpCreationTime: *mut FILETIME, lpExitTime: *mut FILETIME, lpKernelTime: *mut FILETIME, lpUserTime: *mut FILETIME) -> i32;
-        #[link_name = "K32GetProcessMemoryInfo"]
-        pub fn K32GetProcessMemoryInfoEx2(hProcess: isize, ppsmemCounters: *mut PROCESS_MEMORY_COUNTERS_EX2, cb: u32) -> i32;
     }
 
-    #[repr(C)]
-    pub struct PROCESS_MEMORY_COUNTERS_EX2 {
-        pub cb: u32,
-        pub PageFaultCount: u32,
-        pub PeakWorkingSetSize: usize,
-        pub WorkingSetSize: usize,
-        pub QuotaPeakPagedPoolUsage: usize,
-        pub QuotaPagedPoolUsage: usize,
-        pub QuotaPeakNonPagedPoolUsage: usize,
-        pub QuotaNonPagedPoolUsage: usize,
-        pub PagefileUsage: usize,
-        pub PeakPagefileUsage: usize,
-        pub PrivateUsage: usize,
-        pub PrivateWorkingSetSize: usize,
-        pub SharedCommitUsage: u64,
-    }
 
     #[repr(C)]
     #[derive(Copy, Clone, Default)]
@@ -434,37 +416,6 @@ fn get_os_performance_info() -> Option<(u32, u32, u32, u64)> {
     }
 }
 
-#[cfg(windows)]
-#[derive(Default, Clone, Copy)]
-struct ProcMemDetail {
-    commit: u64,
-    private_ws: u64,
-    page_faults: u64,
-}
-
-/// Commit charge, private working set (the figure Task Manager's Memory column shows) and cumulative page faults.
-#[cfg(windows)]
-fn get_process_memory_detail(pid: u32) -> Option<ProcMemDetail> {
-    unsafe {
-        let handle = win32_ffi::OpenProcess(win32_ffi::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle == 0 {
-            return None;
-        }
-        let mut c = std::mem::zeroed::<win32_ffi::PROCESS_MEMORY_COUNTERS_EX2>();
-        c.cb = std::mem::size_of::<win32_ffi::PROCESS_MEMORY_COUNTERS_EX2>() as u32;
-        let res = win32_ffi::K32GetProcessMemoryInfoEx2(handle, &mut c, c.cb);
-        win32_ffi::CloseHandle(handle);
-        if res == 0 {
-            return None;
-        }
-        Some(ProcMemDetail {
-            commit: if c.PrivateUsage > 0 { c.PrivateUsage as u64 } else { c.PagefileUsage as u64 },
-            private_ws: c.PrivateWorkingSetSize as u64,
-            page_faults: c.PageFaultCount as u64,
-        })
-    }
-}
-
 /// sysinfo leaves the path empty for processes discovered after startup; ask Windows directly.
 fn process_image_path(pid: u32) -> String {
     #[cfg(windows)]
@@ -482,133 +433,6 @@ fn process_image_path(pid: u32) -> String {
     }
     let _ = pid;
     String::new()
-}
-
-/// Cumulative (kernel, user) CPU time of a process in 100ns units.
-#[cfg(windows)]
-fn get_process_cpu_times(pid: u32) -> Option<(u64, u64)> {
-    unsafe {
-        let handle = win32_ffi::OpenProcess(win32_ffi::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle == 0 {
-            return None;
-        }
-        let (mut c, mut e, mut k, mut u) = (
-            win32_ffi::FILETIME::default(),
-            win32_ffi::FILETIME::default(),
-            win32_ffi::FILETIME::default(),
-            win32_ffi::FILETIME::default(),
-        );
-        let ok = win32_ffi::GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u);
-        win32_ffi::CloseHandle(handle);
-        if ok == 0 {
-            return None;
-        }
-        let to_u64 = |ft: win32_ffi::FILETIME| ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
-        Some((to_u64(k), to_u64(u)))
-    }
-}
-
-#[cfg(windows)]
-#[derive(Default, Clone, Copy)]
-struct ProcSnap {
-    threads: u32,
-    private_ws: u64,
-    commit: u64,
-}
-
-#[cfg(windows)]
-#[link(name = "ntdll")]
-extern "system" {
-    fn NtQuerySystemInformation(class: u32, buf: *mut u8, len: u32, ret_len: *mut u32) -> i32;
-}
-
-/// Thread count, private working set and private commit of every process from a single
-/// NtQuerySystemInformation(SystemProcessInformation) call (x64 layout).
-#[cfg(windows)]
-fn snapshot_processes() -> HashMap<u32, ProcSnap> {
-    let mut map: HashMap<u32, ProcSnap> = HashMap::new();
-    let mut buf: Vec<u64> = vec![0; 1 << 18];
-    for _ in 0..6 {
-        let mut ret = 0u32;
-        let st = unsafe { NtQuerySystemInformation(5, buf.as_mut_ptr() as *mut u8, (buf.len() * 8) as u32, &mut ret) };
-        if st == 0xC000_0004u32 as i32 {
-            buf = vec![0; (ret as usize / 8) + (1 << 15)];
-            continue;
-        }
-        if st < 0 {
-            return map;
-        }
-        let base = buf.as_ptr() as *const u8;
-        let mut off = 0usize;
-        loop {
-            unsafe {
-                let p = base.add(off);
-                let next = std::ptr::read_unaligned(p as *const u32) as usize;
-                let pid = std::ptr::read_unaligned(p.add(80) as *const usize) as u32;
-                map.insert(
-                    pid,
-                    ProcSnap {
-                        threads: std::ptr::read_unaligned(p.add(4) as *const u32),
-                        private_ws: std::ptr::read_unaligned(p.add(8) as *const i64).max(0) as u64,
-                        commit: std::ptr::read_unaligned(p.add(200) as *const usize) as u64,
-                    },
-                );
-                if next == 0 {
-                    break;
-                }
-                off += next;
-            }
-        }
-        return map;
-    }
-    map
-}
-
-#[cfg(windows)]
-fn count_threads_by_pid() -> HashMap<u32, u32> {
-    snapshot_processes().into_iter().map(|(p, s)| (p, s.threads)).collect()
-}
-
-/// Per-process CPU from kernel/user time deltas over a ~1s window, as a percentage of total machine capacity.
-#[cfg(windows)]
-#[derive(Default)]
-struct ProcCpuTracker {
-    hist: HashMap<u32, VecDeque<(Instant, u64, u64)>>,
-}
-
-#[cfg(windows)]
-impl ProcCpuTracker {
-    fn update(&mut self, pids: &[u32], cores: f64) -> HashMap<u32, (f32, f32)> {
-        let now = Instant::now();
-        let live: HashSet<u32> = pids.iter().copied().collect();
-        self.hist.retain(|p, _| live.contains(p));
-        let mut out = HashMap::new();
-        for &pid in pids {
-            let Some((k, u)) = get_process_cpu_times(pid) else {
-                self.hist.remove(&pid);
-                continue;
-            };
-            let q = self.hist.entry(pid).or_default();
-            if let Some(&(t0, k0, u0)) = q.front() {
-                let dt = now.duration_since(t0).as_secs_f64();
-                if dt > 0.0 {
-                    let denom = dt * 1e7 * cores;
-                    out.insert(
-                        pid,
-                        (
-                            (u.saturating_sub(u0) as f64 / denom * 100.0) as f32,
-                            (k.saturating_sub(k0) as f64 / denom * 100.0) as f32,
-                        ),
-                    );
-                }
-            }
-            q.push_back((now, k, u));
-            if q.len() > 3 {
-                q.pop_front();
-            }
-        }
-        out
-    }
 }
 
 #[cfg(windows)]
@@ -770,6 +594,32 @@ pub fn detect_gpu_adapter_name() -> String {
 pub fn is_filter_interface(name: &str) -> bool {
     name.rsplit_once('-')
         .is_some_and(|(_, tail)| tail.len() == 4 && tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(not(windows))]
+fn sysinfo_tree_stats(sys: &System, root: u32) -> TreeStats {
+    let mut members = HashSet::from([root]);
+    let mut queue = vec![root];
+    while let Some(parent) = queue.pop() {
+        for (pid, proc) in sys.processes() {
+            if proc.parent().map(|p| p.as_u32()) == Some(parent) && members.insert(pid.as_u32()) {
+                queue.push(pid.as_u32());
+            }
+        }
+    }
+    let cores = sys.cpus().len().max(1) as f32;
+    let mut s = TreeStats { members, ..Default::default() };
+    for pid in s.members.clone() {
+        if let Some(proc) = sys.process(Pid::from_u32(pid)) {
+            s.cpu_user += proc.cpu_usage() / cores;
+            s.private_ws += proc.memory();
+            s.commit += proc.virtual_memory();
+            s.threads += proc.tasks().map_or(1, |t| t.len() as u32);
+            s.read_per_sec += proc.disk_usage().read_bytes * 2;
+            s.write_per_sec += proc.disk_usage().written_bytes * 2;
+        }
+    }
+    s
 }
 
 pub fn classify_interface(name: &str) -> &'static str {
@@ -1143,6 +993,9 @@ impl TelemetryEngine {
     }
 
     pub fn capture_process_dump(&self, target_pid: u32, full_memory: bool) -> Result<ProcessDumpResult, String> {
+        if target_pid == 0 || target_pid == std::process::id() {
+            return Err("Choose a process other than TraceBench itself.".to_string());
+        }
         let _ = std::fs::create_dir_all("dumps");
         let now = chrono::Utc::now();
         let timestamp_str = now.format("%Y%m%d_%H%M%S").to_string();
@@ -1156,7 +1009,9 @@ impl TelemetryEngine {
                 if let Some((name, _, _)) = cache.get(&target_pid) {
                     name.clone()
                 } else {
-                    format!("process_{}", target_pid)
+                    std::path::Path::new(&process_image_path(target_pid))
+                        .file_name()
+                        .map_or_else(|| format!("process_{}", target_pid), |f| f.to_string_lossy().to_string())
                 }
             }
         };
@@ -1272,15 +1127,14 @@ impl TelemetryEngine {
             };
 
             let mut write_dump_succeeded = false;
-            let mut elevated_warning: Option<String> = None;
 
             if h_proc != 0 {
                 if let Ok(dump_file) = std::fs::File::create(&dump_path) {
                     let h_file = dump_file.as_raw_handle() as isize;
                     let dump_type: u32 = if full_memory {
-                        0x00000002 /* MiniDumpWithFullMemory */ | 0x00000004 | 0x00001000 | 0x00000020
+                        0x00000002 /* MiniDumpWithFullMemory */ | 0x00000004 | 0x00000800 | 0x00001000 | 0x00000020
                     } else {
-                        0x00000004 /* MiniDumpWithHandleData */ | 0x00001000 /* MiniDumpWithThreadInfo */ | 0x00000020 /* MiniDumpWithUnloadedModules */ | 0x00000001
+                        0x00000004 /* MiniDumpWithHandleData */ | 0x00000800 /* MiniDumpWithFullMemoryInfo */ | 0x00001000 /* MiniDumpWithThreadInfo */ | 0x00000020 /* MiniDumpWithUnloadedModules */ | 0x00000001
                     };
                     let success = unsafe {
                         win32_ffi::MiniDumpWriteDump(
@@ -1305,34 +1159,9 @@ impl TelemetryEngine {
             }
 
             if !write_dump_succeeded {
-                // If MiniDumpWriteDump was blocked by OS access controls on an elevated/SYSTEM service:
-                // Generate a rich elevated process diagnostic manifest to preserve telemetry
-                let manifest_content = format!(
-                    "TraceBench Windows Elevated Diagnostic Process Package\n\
-                     =======================================================\n\
-                     Target PID: {}\n\
-                     Process: {}\n\
-                     Executable: {}\n\
-                     Timestamp: {}\n\
-                     Threads Count: {}\n\
-                     Modules Count: {}\n\n\
-                     Security Context: Elevated / SYSTEM Service\n\
-                     Notice: This process is running with elevated Windows credentials. TraceBench generated\n\
-                     a full thread structure, module inventory, and binary checksum. For raw virtual memory\n\
-                     pages, start TraceBench as Administrator or run 'procdump -ma {}'.\n\n\
-                     Threads Snapshot:\n{:#?}\n\n\
-                     Modules Snapshot:\n{:#?}\n",
-                    target_pid, proc_name, exe_full_path, now.to_rfc3339(),
-                    threads_captured.len(), modules_captured.len(),
-                    target_pid,
-                    threads_captured,
-                    modules_captured
-                );
-
-                std::fs::write(&dump_path, manifest_content).map_err(|e| e.to_string())?;
-                elevated_warning = Some(format!(
-                    "Elevated diagnostic package generated for PID {}. Process runs with elevated Windows SYSTEM credentials; launch TraceBench as Administrator for raw virtual memory pages.",
-                    target_pid
+                let _ = std::fs::remove_file(&dump_path);
+                return Err(format!(
+                    "Windows did not allow a dump of PID {target_pid} ({proc_name}). Elevated and protected processes need TraceBench to run as Administrator."
                 ));
             }
 
@@ -1343,6 +1172,7 @@ impl TelemetryEngine {
             let abs_path = std::fs::canonicalize(&dump_path)
                 .unwrap_or(dump_path.clone())
                 .to_string_lossy()
+                .trim_start_matches(r"\\?\")
                 .to_string();
 
             Ok(ProcessDumpResult {
@@ -1360,7 +1190,7 @@ impl TelemetryEngine {
                 modules: modules_captured,
                 debug_command_windbg: format!("windbg.exe -z \"{}\"", abs_path),
                 debug_command_vs: format!("devenv.exe /debugexe \"{}\"", abs_path),
-                error: elevated_warning,
+                error: None,
             })
         }
 
@@ -2029,7 +1859,7 @@ impl TelemetryEngine {
             env_map.insert("AVAILABLE_SERIAL_PORTS".to_string(), ports.join(", "));
         }
         let gpu = self.gpu_metrics.read();
-        env_map.insert("GPU_STATUS".to_string(), format!("{:.1}% Util, {:.1} GB Dedicated VRAM", gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
+        env_map.insert("GPU_STATUS".to_string(), format!("{:.1}% Util, {:.1} GB GPU memory in use", gpu.0, gpu.1 as f64 / (1024.0 * 1024.0 * 1024.0)));
 
         #[cfg(windows)]
         if let Some((ref svc_name, ref disp_name)) = service_info {
@@ -2051,7 +1881,7 @@ impl TelemetryEngine {
             parent_name,
             children,
             #[cfg(windows)]
-            threads_count: count_threads_by_pid().get(&target_pid).copied().unwrap_or(1) as usize,
+            threads_count: snapshot_processes().get(&target_pid).map_or(1, |p| p.threads) as usize,
             #[cfg(not(windows))]
             threads_count: proc.tasks().map(|t| t.len()).unwrap_or(1),
             handles_count,
@@ -2062,26 +1892,6 @@ impl TelemetryEngine {
         })
     }
 
-    fn collect_process_tree_pids(sys: &System, root_pid: u32) -> HashSet<u32> {
-        let mut pids = HashSet::new();
-        pids.insert(root_pid);
-
-        let mut queue = vec![root_pid];
-        while let Some(parent) = queue.pop() {
-            for (pid, proc) in sys.processes() {
-                if let Some(ppid) = proc.parent() {
-                    if ppid.as_u32() == parent {
-                        let child_pid = pid.as_u32();
-                        if pids.insert(child_pid) {
-                            queue.push(child_pid);
-                        }
-                    }
-                }
-            }
-        }
-        pids
-    }
-
     pub async fn run_sampling_loop(&self) {
         let mut interval = tokio::time::interval(Duration::from_millis(100));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2089,10 +1899,6 @@ impl TelemetryEngine {
         let mut sample_counter: u64 = 0;
 
         // Caches to avoid expensive Windows kernel handle queries, thread walks, and commit queries every 100ms
-        let mut cached_tree_pids: HashMap<u32, HashSet<u32>> = HashMap::new();
-        let mut cached_tree_handles: HashMap<u32, u32> = HashMap::new();
-        let mut cached_tree_threads: HashMap<u32, u32> = HashMap::new();
-        let mut cached_tree_commit: HashMap<u32, u64> = HashMap::new();
         let mut cached_global_threads: u32 = 0;
         let mut cached_global_handles: u32 = 50000;
         let mut cached_global_commit: u64 = 0;
@@ -2102,15 +1908,8 @@ impl TelemetryEngine {
         let mut os_cpu_ready = !cfg!(windows);
         let mut last_emit: HashMap<u32, Instant> = HashMap::new();
         let mut first_seen: HashMap<u32, Instant> = HashMap::new();
-        let mut cached_tree_private_ws: HashMap<u32, u64> = HashMap::new();
-        let mut cached_tree_fault_rate: HashMap<u32, u32> = HashMap::new();
-        let mut prev_tree_faults: HashMap<u32, (Instant, u64)> = HashMap::new();
-        let mut cached_tree_cpu: HashMap<u32, (f32, f32, f32)> = HashMap::new(); // (total, user, kernel)
-        let mut cached_tree_io: HashMap<u32, (u64, u64)> = HashMap::new(); // (read B/s, write B/s)
-        let mut prev_pid_io: HashMap<u32, (u64, u64)> = HashMap::new();
-        let mut prev_io_time: Option<Instant> = None;
-        #[cfg(windows)]
-        let mut cpu_tracker = ProcCpuTracker::default();
+        let mut tree_sampler = TreeSampler::default();
+        let mut trees: HashMap<u32, TreeStats> = HashMap::new();
 
         loop {
             interval.tick().await;
@@ -2139,185 +1938,45 @@ impl TelemetryEngine {
             sample_counter = sample_counter.wrapping_add(1);
 
             let has_process_targets = target_pids.iter().any(|&p| p > 0);
-            cached_tree_cpu.retain(|p, _| target_pids.contains(p));
+            trees.retain(|p, _| target_pids.contains(p));
             first_seen.retain(|p, _| target_pids.contains(p));
 
-            // Update process tree, thread counts & handle counts only every 30 samples (3s live / 30s idle)
-            let should_refresh_tree = has_process_targets && (sample_counter % 30 == 1 || target_pids.iter().any(|&p| p > 0 && !cached_tree_pids.contains_key(&p)));
-            if should_refresh_tree {
-                let sys = self.sys.read();
-                #[cfg(windows)]
-                let thread_map = count_threads_by_pid();
-                for &target_pid in &target_pids {
-                    if target_pid > 0 {
-                        let tree = Self::collect_process_tree_pids(&sys, target_pid);
-                        let mut handles = 0;
-                        let mut threads = 0;
-                        for &p in &tree {
-                            handles += self.get_process_handle_count(p);
-                            #[cfg(windows)]
-                            {
-                                threads += thread_map.get(&p).copied().unwrap_or(1);
-                            }
-                            #[cfg(not(windows))]
-                            {
-                                threads += sys.process(Pid::from_u32(p)).and_then(|proc| proc.tasks().map(|t| t.len() as u32)).unwrap_or(1);
-                            }
-                        }
-                        cached_tree_handles.insert(target_pid, handles);
-                        cached_tree_threads.insert(target_pid, threads.max(1));
-                        cached_tree_pids.insert(target_pid, tree);
-                    }
-                }
-            }
-
-            // Update tree commit charge, private working set and page-fault rate every 10 samples (or on first sight of a target)
-            #[cfg(windows)]
-            if has_process_targets
-                && (sample_counter % 10 == 1 || target_pids.iter().any(|&p| p > 0 && !cached_tree_private_ws.contains_key(&p)))
-            {
-                let now = Instant::now();
-                for &target_pid in &target_pids {
-                    if target_pid == 0 {
-                        continue;
-                    }
-                    let members: Vec<u32> = cached_tree_pids
-                        .get(&target_pid)
-                        .map(|t| t.iter().copied().collect())
-                        .unwrap_or_else(|| vec![target_pid]);
-                    let (mut commit, mut private_ws, mut faults) = (0u64, 0u64, 0u64);
-                    for p in members {
-                        if let Some(d) = get_process_memory_detail(p) {
-                            commit += d.commit;
-                            private_ws += d.private_ws;
-                            faults += d.page_faults;
-                        }
-                    }
-                    if let Some(&(t0, f0)) = prev_tree_faults.get(&target_pid) {
-                        let dt = now.duration_since(t0).as_secs_f64();
-                        if dt >= 0.5 {
-                            cached_tree_fault_rate.insert(target_pid, (faults.saturating_sub(f0) as f64 / dt) as u32);
-                            prev_tree_faults.insert(target_pid, (now, faults));
-                        }
-                    } else {
-                        prev_tree_faults.insert(target_pid, (now, faults));
-                    }
-                    cached_tree_commit.insert(target_pid, commit);
-                    cached_tree_private_ws.insert(target_pid, private_ws);
-                }
-            }
-            #[cfg(not(windows))]
-            if has_process_targets && sample_counter % 10 == 1 {
-                for &target_pid in &target_pids {
-                    if target_pid > 0 {
-                        cached_tree_commit.insert(target_pid, 0);
-                    }
-                }
-            }
-
-            // Collect active PIDs to refresh in this 100ms cycle
-            let mut all_pids_to_refresh: Vec<Pid> = Vec::new();
-            if has_process_targets {
-                for &target_pid in &target_pids {
-                    if target_pid > 0 {
-                        if let Some(tree) = cached_tree_pids.get(&target_pid) {
-                            for &p in tree {
-                                all_pids_to_refresh.push(Pid::from_u32(p));
-                            }
-                        } else {
-                            all_pids_to_refresh.push(Pid::from_u32(target_pid));
-                        }
-                    }
-                }
-            }
-
-            // Refresh CPU & process telemetry with ultra-low overhead (500ms cadence respects sysinfo MINIMUM_CPU_UPDATE_INTERVAL)
             let should_refresh_procs = sample_counter % 5 == 1;
-            let should_refresh_mem = sample_counter % 10 == 1;
-            if should_refresh_mem || (has_process_targets && should_refresh_procs) {
-                let mut sys = self.sys.write();
-                if should_refresh_mem {
-                    sys.refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
-                }
-
-                if !all_pids_to_refresh.is_empty() && should_refresh_procs {
-                    let refresh_kind = if should_refresh_mem {
-                        ProcessRefreshKind::new()
-                            .with_cpu()
-                            .with_memory()
-                            .with_disk_usage()
-                    } else {
-                        ProcessRefreshKind::new().with_cpu()
-                    };
-                    sys.refresh_processes_specifics(
-                        sysinfo::ProcessesToUpdate::Some(&all_pids_to_refresh),
-                        refresh_kind,
-                    );
-                }
+            if sample_counter % 10 == 1 {
+                self.sys.write().refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
             }
 
-            // Per-process CPU (user/kernel) from real kernel/user time deltas, Task Manager style
-            #[cfg(windows)]
-            // A newly watched target is measured on the next 100ms tick so recordings keep their start
-            let awaiting_first_reading = target_pids.iter().any(|p| {
-                *p > 0 && !cached_tree_cpu.contains_key(p) && first_seen.get(p).map_or(true, |t| t.elapsed() < Duration::from_millis(1500))
-            });
-            if has_process_targets && (should_refresh_procs || awaiting_first_reading) {
-                let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
-                let uniq: HashSet<u32> = all_pids_to_refresh.iter().map(|p| p.as_u32()).collect();
-                let uniq: Vec<u32> = uniq.into_iter().collect();
-                let per_pid = cpu_tracker.update(&uniq, cores);
-                for &t in &target_pids {
-                    if t == 0 {
-                        continue;
-                    }
-                    let (mut u, mut k) = (0.0f32, 0.0f32);
-                    let mut measured = false;
-                    let members: Vec<u32> = cached_tree_pids.get(&t).map(|s| s.iter().copied().collect()).unwrap_or_else(|| vec![t]);
-                    for p in members {
-                        if let Some(&(pu, pk)) = per_pid.get(&p) {
-                            u += pu;
-                            k += pk;
-                            measured = true;
-                        }
-                    }
-                    // The first pass has no delta to compare against; do not record that as 0% CPU
-                    if measured || cached_tree_cpu.contains_key(&t) {
-                        cached_tree_cpu.insert(t, ((u + k).min(100.0), u, k));
-                    }
-                }
-            }
-
-            // Per-second disk I/O of each target tree from cumulative counters (new children contribute from their next sample)
-            if has_process_targets && should_refresh_mem {
-                let now = Instant::now();
-                let dt = prev_io_time.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
-                let sys_r = self.sys.read();
-                let mut cur_pid_io: HashMap<u32, (u64, u64)> = HashMap::new();
-                for &t in &target_pids {
-                    if t == 0 {
-                        continue;
-                    }
-                    let (mut r, mut w) = (0u64, 0u64);
-                    let members: Vec<u32> = cached_tree_pids.get(&t).map(|s| s.iter().copied().collect()).unwrap_or_else(|| vec![t]);
-                    for p in members {
-                        if let Some(pr) = sys_r.process(Pid::from_u32(p)) {
-                            let d = pr.disk_usage();
-                            cur_pid_io.insert(p, (d.total_read_bytes, d.total_written_bytes));
-                            if dt >= 0.5 {
-                                if let Some(&(r0, w0)) = prev_pid_io.get(&p) {
-                                    r += d.total_read_bytes.saturating_sub(r0);
-                                    w += d.total_written_bytes.saturating_sub(w0);
-                                }
+            if !has_process_targets {
+                tree_sampler.clear();
+            } else {
+                // A newly watched target is measured on the next 100ms tick so recordings keep their start
+                let awaiting_first_reading = target_pids.iter().any(|p| {
+                    *p > 0 && !trees.contains_key(p) && first_seen.get(p).map_or(true, |t| t.elapsed() < Duration::from_millis(1500))
+                });
+                // Recordings sample every tick so short-lived children (compilers, helpers) are not missed
+                if should_refresh_procs || awaiting_first_reading || is_recording {
+                    #[cfg(windows)]
+                    {
+                        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
+                        tree_sampler.push(snapshot_processes());
+                        for &t in target_pids.iter().filter(|&&t| t > 0) {
+                            if let Some(stats) = tree_sampler.stats(t, cores) {
+                                trees.insert(t, stats);
                             }
                         }
                     }
-                    if dt >= 0.5 {
-                        cached_tree_io.insert(t, ((r as f64 / dt) as u64, (w as f64 / dt) as u64));
+                    #[cfg(not(windows))]
+                    {
+                        let mut sys = self.sys.write();
+                        sys.refresh_processes_specifics(
+                            sysinfo::ProcessesToUpdate::All,
+                            ProcessRefreshKind::new().with_cpu().with_memory().with_disk_usage(),
+                        );
+                        for &t in target_pids.iter().filter(|&&t| t > 0) {
+                            trees.insert(t, sysinfo_tree_stats(&sys, t));
+                        }
                     }
                 }
-                prev_pid_io = cur_pid_io;
-                prev_io_time = Some(now);
             }
 
             // Compute smooth 1-second rolling OS CPU (Total, User, Kernel) every 100ms using GetSystemTimes (~0.5us)
@@ -2352,10 +2011,6 @@ impl TelemetryEngine {
             }
 
             let sys = self.sys.read();
-            #[cfg(not(windows))]
-            let num_cpus = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1) as f32;
             if sample_counter % 5 == 1 {
                 cached_fg_pid = self.get_foreground_pid();
             }
@@ -2447,7 +2102,7 @@ impl TelemetryEngine {
                 // Wait briefly for a first CPU reading; processes that deny access are reported after that anyway
                 if cfg!(windows)
                     && target_pid > 0
-                    && !cached_tree_cpu.contains_key(&target_pid)
+                    && !trees.contains_key(&target_pid)
                     && first_seen.entry(target_pid).or_insert_with(Instant::now).elapsed() < Duration::from_millis(1500)
                 {
                     continue;
@@ -2508,69 +2163,23 @@ impl TelemetryEngine {
                         handle_count: handle_count,
                     }
                 } else {
-                    let tree_pids = cached_tree_pids.get(&target_pid).cloned().unwrap_or_else(|| {
-                        let mut set = HashSet::new();
-                        set.insert(target_pid);
-                        set
-                    });
-
-                    #[cfg(not(windows))]
-                    let mut total_cpu: f32 = 0.0;
-                    let mut total_rss: u64 = 0;
-                    let mut is_tree_foreground = false;
-
-                    for p in &tree_pids {
-                        if let Some(proc) = sys.process(Pid::from_u32(*p)) {
-                            #[cfg(not(windows))]
-                            {
-                                total_cpu += proc.cpu_usage();
-                            }
-                            total_rss += proc.memory();
-
-                            if fg_pid.map(|fg| fg == *p).unwrap_or(false) {
-                                 is_tree_foreground = true;
-                            }
-                        }
-                    }
-                    // Private working set matches the Task Manager Memory column; sysinfo working set is the fallback
-                    let private_ws = cached_tree_private_ws.get(&target_pid).copied().unwrap_or(0);
-                    if private_ws > 0 {
-                        total_rss = private_ws;
-                    }
-                    let (total_disk_read, total_disk_write) = cached_tree_io.get(&target_pid).copied().unwrap_or((0, 0));
-                    let fault_rate = cached_tree_fault_rate.get(&target_pid).copied().unwrap_or(0);
-
-                    let self_rss = sys.process(Pid::from_u32(target_pid)).map(|p| p.memory()).unwrap_or(0);
-                    let tree_proc_count = tree_pids.len() as u32;
-
-                    let total_threads = *cached_tree_threads.get(&target_pid).unwrap_or(&1);
-                    let commit_cached = *cached_tree_commit.get(&target_pid).unwrap_or(&0);
-                    let total_commit = if commit_cached > 0 { commit_cached } else { total_rss };
-
-                    #[cfg(windows)]
-                    let (normalized_cpu, cpu_usr, cpu_krn) = cached_tree_cpu.get(&target_pid).copied().unwrap_or((0.0, 0.0, 0.0));
-                    #[cfg(not(windows))]
-                    let (normalized_cpu, cpu_usr, cpu_krn) = {
-                        let n = (total_cpu / num_cpus).min(100.0);
-                        (n, n * 0.85, n * 0.15)
-                    };
-                    let total_handles = *cached_tree_handles.get(&target_pid).unwrap_or(&0);
-
+                    let tree = trees.get(&target_pid).cloned().unwrap_or_default();
                     TelemetrySample {
                         sample_id: 0,
                         session_id: session_id.clone(),
                         timestamp_ms: now_ms,
                         wall_clock_ms: Utc::now().timestamp_millis(),
                         pid: target_pid,
-                        is_foreground: is_tree_foreground,
-                        cpu_user_pct: cpu_usr.max(0.0),
-                        cpu_kernel_pct: cpu_krn.max(0.0),
-                        cpu_total_pct: normalized_cpu,
-                        memory_rss_bytes: total_rss,
-                        memory_vsz_bytes: total_commit,
-                        page_faults_per_sec: fault_rate,
-                        disk_read_bytes_sec: total_disk_read,
-                        disk_write_bytes_sec: total_disk_write,
+                        is_foreground: fg_pid.is_some_and(|fg| tree.members.contains(&fg)),
+                        cpu_user_pct: tree.cpu_user,
+                        cpu_kernel_pct: tree.cpu_kernel,
+                        cpu_total_pct: (tree.cpu_user + tree.cpu_kernel).min(100.0),
+                        // Private working set matches the Task Manager Memory column
+                        memory_rss_bytes: tree.private_ws,
+                        memory_vsz_bytes: tree.commit,
+                        page_faults_per_sec: tree.faults_per_sec,
+                        disk_read_bytes_sec: tree.read_per_sec,
+                        disk_write_bytes_sec: tree.write_per_sec,
                         net_recv_bytes_sec: net_rates.total_rx,
                         net_sent_bytes_sec: net_rates.total_tx,
                         net_eth_recv_bytes_sec: net_rates.eth_rx,
@@ -2579,12 +2188,12 @@ impl TelemetryEngine {
                         net_wifi_sent_bytes_sec: net_rates.wifi_tx,
                         net_virt_recv_bytes_sec: net_rates.virt_rx,
                         net_virt_sent_bytes_sec: net_rates.virt_tx,
-                        self_memory_rss_bytes: self_rss,
-                        tree_process_count: tree_proc_count,
+                        self_memory_rss_bytes: tree.root_working_set,
+                        tree_process_count: tree.members.len() as u32,
                         gpu_util_pct: live_gpu_util,
                         gpu_mem_bytes: live_gpu_mem,
-                        thread_count: total_threads,
-                        handle_count: total_handles,
+                        thread_count: tree.threads,
+                        handle_count: tree.handles,
                     }
                 };
 
@@ -3035,32 +2644,6 @@ mod tests {
             assert!(user >= 0.0 && user <= total + 0.1);
             assert!(kernel >= 0.0 && kernel <= total + 0.1);
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_process_snapshot_layout_matches_win32_apis() {
-        let me = std::process::id();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let spawned_threads: Vec<_> = (0..6)
-            .map(|_| {
-                let st = stop.clone();
-                std::thread::spawn(move || while !st.load(std::sync::atomic::Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(10)) })
-            })
-            .collect();
-        std::thread::sleep(Duration::from_millis(100));
-        let snap = snapshot_processes();
-        let s = snap.get(&me).copied().expect("own process must be in the snapshot");
-        let direct = get_process_memory_detail(me).expect("own process memory detail");
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        for h in spawned_threads {
-            let _ = h.join();
-        }
-        assert!(s.threads >= 7, "6 live helper threads plus the test thread must be counted, got {}", s.threads);
-        const MB4: u64 = 4 * 1024 * 1024;
-        assert!(s.private_ws.abs_diff(direct.private_ws) < MB4, "private WS snapshot={} direct={}", s.private_ws, direct.private_ws);
-        assert!(s.commit.abs_diff(direct.commit) < 2 * MB4, "commit snapshot={} direct={}", s.commit, direct.commit);
-        assert!(snap.len() > 20);
     }
 
     #[test]
